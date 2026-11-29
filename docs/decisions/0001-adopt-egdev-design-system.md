@@ -8,15 +8,15 @@ Accepted. Adapted from ADR 0007 of the egdev website (a private repository).
 
 Nexo is a Tauri 2 desktop hub with a React and Vite frontend. The hub and its agents use the same versioned [EGDEV design system](https://github.com/egdev6/egdev-design-system), rather than maintaining a second token contract and general-purpose component set. App-specific composition remains Nexo's responsibility.
 
-The packages below are pinned to the tarballs from design-system commit `96635dd`, vendored in `apps/hub/vendor/` as `egdev-<pkg>-<version>-<dscommit>.tgz` and installed with exact `file:` specifiers. The MCP's transitive `@egdev/system` dependency is overridden to the same vendored package.
+The packages below are pinned to the tarballs from design-system commit `b054917`, vendored in `apps/hub/vendor/` as `egdev-<pkg>-<version>-<dscommit>.tgz` and installed with exact `file:` specifiers. The MCP's transitive `@egdev/system` dependency is overridden to the same vendored package.
 
 | Package | Version | Role |
 | --- | --- | --- |
-| `@egdev/tokens` | `0.6.1` | Visual tokens and CSS. |
-| `@egdev/ui` | `0.6.0` | Shared UI components. |
-| `@egdev/system` | `0.7.0` | Dev dependency supplying the generated agent reference. |
-| `@egdev/mcp` | `0.4.6` | Dev dependency supplying the agents' MCP server. |
-| `@egdev/cli` | `0.1.1` | Dev dependency supplying `egdev-ds` (upgrades and `npm run ds:doctor`). |
+| `@egdev/tokens` | `0.7.0` | Visual tokens and CSS. |
+| `@egdev/ui` | `0.13.0` | Shared UI components. |
+| `@egdev/system` | `0.15.3` | Dev dependency supplying the generated agent reference. |
+| `@egdev/mcp` | `0.4.18` | Dev dependency supplying the agents' MCP server. |
+| `@egdev/cli` | `0.7.0` | Dev dependency supplying `egdev-ds` (upgrades and `npm run ds:doctor`). |
 
 ## Rules
 
@@ -24,7 +24,7 @@ The packages below are pinned to the tarballs from design-system commit `96635dd
 2. Request missing tokens, components or variants as issues in [egdev-design-system](https://github.com/egdev6/egdev-design-system/issues), rather than silently maintaining a parallel implementation. A temporary workaround must have an `egdev-design-system#N` comment in code and an issue-linked guard allowlist entry, with a removal condition.
 3. Do not override `.eg-*` classes outside `apps/hub/src/theme/`. Existing exceptions are migration debt, not permission for new overrides.
 4. `design/system.md` is generated from `@egdev/system`, not edited by hand. Agents connect using the root `.mcp.json`. From the repository root, regenerate it with `node apps/hub/scripts/sync-design-system-md.mjs` after installing the hub dependencies.
-5. Pin exact versions. Each design-system bump is its own reviewed change. Use the `egdev-ds` upgrade procedure below to vendor a packed release, update the npm specifiers and lockfile, verify integrity, regenerate the reference and restart dev servers.
+5. Pin exact versions. Each design-system bump is its own reviewed change. Use the `egdev-ds` upgrade procedure below to vendor a packed release, update the npm specifiers and lockfile, verify integrity, regenerate the reference, update the commit and table above, and restart dev servers.
 6. Verify browser-dependent behavior in the real Tauri WebView2 via CDP, not only in Chrome or jsdom.
 
 The flyout frame and native window chrome, and the debug registry menu, are legitimately app-specific; they are not general-purpose design-system components.
