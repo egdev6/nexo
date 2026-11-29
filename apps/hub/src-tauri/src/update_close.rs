@@ -104,6 +104,16 @@ impl SystemProcessProbe {
     }
 }
 
+#[cfg(windows)]
+impl ProcessTerminator for SystemProcessProbe {
+    fn matching_ids(&self, exe: &Path) -> Result<Vec<u32>, ProbeError> {
+        windows::matching_ids(exe)
+    }
+    fn terminate(&self, id: u32, exe: &Path) -> Result<(), ProbeError> {
+        windows::terminate(id, exe)
+    }
+}
+
 #[cfg(not(windows))]
 impl ProcessProbe for SystemProcessProbe {
     fn is_running(&self, _: &Path) -> Result<bool, ProbeError> {
@@ -141,7 +151,8 @@ mod windows {
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, TerminateProcess,
             },
         },
     };
@@ -215,27 +226,29 @@ mod windows {
             if raw.is_null() {
                 return Err(ProbeError::Failed);
             }
-            let process = OwnedHandle(raw);
-            let mut path = vec![0_u16; 32768];
-            let mut length = path.len() as u32;
-            // SAFETY: process is a valid owned handle, and path and length are writable.
-            if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) }
-                == 0
-                || length == 0
-                || length as usize > path.len()
-            {
-                return Err(ProbeError::Failed);
-            }
-            path.truncate(length as usize);
-            if path.contains(&0) {
-                return Err(ProbeError::Failed);
-            }
-            // Resolve aliases in the image path before comparing it to #6's canonical path.
-            // If the image can no longer be resolved, it may still be the installed app.
-            let image = std::ffi::OsString::from_wide(&path);
-            let resolved = std::fs::canonicalize(image).map_err(|_| ProbeError::Failed)?;
-            Ok(resolved.as_os_str().encode_wide().collect())
+            handle_image_path(&OwnedHandle(raw))
         }
+    }
+
+    fn handle_image_path(process: &OwnedHandle) -> Result<Vec<u16>, ProbeError> {
+        let mut path = vec![0_u16; 32768];
+        let mut length = path.len() as u32;
+        // SAFETY: process is a valid owned handle, and path and length are writable.
+        if unsafe { QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) } == 0
+            || length == 0
+            || length as usize > path.len()
+        {
+            return Err(ProbeError::Failed);
+        }
+        path.truncate(length as usize);
+        if path.contains(&0) {
+            return Err(ProbeError::Failed);
+        }
+        // Resolve aliases in the image path before comparing it to #6's canonical path.
+        // If the image can no longer be resolved, it may still be the installed app.
+        let image = std::ffi::OsString::from_wide(&path);
+        let resolved = std::fs::canonicalize(image).map_err(|_| ProbeError::Failed)?;
+        Ok(resolved.as_os_str().encode_wide().collect())
     }
 
     fn equal(left: &[u16], right: &[u16]) -> Result<bool, ProbeError> {
@@ -280,6 +293,29 @@ mod windows {
     pub(super) fn is_running(exe: &Path) -> Result<bool, ProbeError> {
         let (name, path) = target(exe)?;
         scan_processes(&mut ToolhelpSnapshot::new()?, &name, &path, equal)
+    }
+
+    pub(super) fn terminate(id: u32, exe: &Path) -> Result<(), ProbeError> {
+        let (_, path) = target(exe)?;
+        // SAFETY: the returned handle is owned below and only used for this process.
+        let raw =
+            unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+        if raw.is_null() {
+            return Err(ProbeError::Failed);
+        }
+        let process = OwnedHandle(raw);
+        // The handle pins this process, so a reused ID cannot redirect the kill.
+        if !equal(
+            &super::comparable_path(&handle_image_path(&process)?),
+            &super::comparable_path(&path),
+        )? {
+            return Err(ProbeError::Failed);
+        }
+        // SAFETY: process is a valid owned handle opened with PROCESS_TERMINATE.
+        if unsafe { TerminateProcess(process.0, 1) } == 0 {
+            return Err(ProbeError::Failed);
+        }
+        Ok(())
     }
 
     pub(super) fn matching_ids(exe: &Path) -> Result<Vec<u32>, ProbeError> {
@@ -340,7 +376,35 @@ pub async fn close_for_update(
             return CloseOutcome::StillRunning;
         }
     }
+    wait_for_exit(exe, probe, wait).await
+}
 
+/// Terminates processes whose image path is exactly `exe`.
+pub trait ProcessTerminator {
+    fn matching_ids(&self, exe: &Path) -> Result<Vec<u32>, ProbeError>;
+    /// Implementations must recheck that `id` still runs `exe` before terminating it.
+    fn terminate(&self, id: u32, exe: &Path) -> Result<(), ProbeError>;
+}
+
+/// Kill the app only after the user confirmed it, then confirm OS exit like a polite close.
+/// If the processes cannot be identified exactly, nothing is terminated.
+pub async fn force_close_for_update(
+    exe: &Path,
+    terminator: &impl ProcessTerminator,
+    probe: &impl ProcessProbe,
+    wait: Duration,
+) -> CloseOutcome {
+    let Ok(ids) = terminator.matching_ids(exe) else {
+        return CloseOutcome::StillRunning;
+    };
+    for id in ids {
+        // A failed termination is decided by the exit confirmation below.
+        let _ = terminator.terminate(id, exe);
+    }
+    wait_for_exit(exe, probe, wait).await
+}
+
+async fn wait_for_exit(exe: &Path, probe: &impl ProcessProbe, wait: Duration) -> CloseOutcome {
     let start = tokio::time::Instant::now();
     loop {
         match probe.is_running(exe) {

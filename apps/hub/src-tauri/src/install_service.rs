@@ -83,6 +83,7 @@ pub(crate) enum ProgressPhase {
     Downloading,
     Verifying,
     Closing,
+    AwaitingForceClose,
     Installing,
     Detecting,
 }
@@ -195,6 +196,13 @@ pub(crate) enum CancelResult {
     CleanupFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ForceCloseAnswer {
+    Answered,
+    NotWaiting,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OperationState {
     Pending,
@@ -210,6 +218,7 @@ pub(crate) struct Operation {
     update: bool,
     spawn_check: Mutex<Option<Box<dyn Fn() -> bool + Send + Sync>>>,
     spawn_rejected: AtomicBool,
+    force_close: Mutex<Option<oneshot::Sender<bool>>>,
 }
 impl Operation {
     fn new(update: bool) -> Self {
@@ -220,6 +229,26 @@ impl Operation {
             update,
             spawn_check: Mutex::new(None),
             spawn_rejected: AtomicBool::new(false),
+            force_close: Mutex::new(None),
+        }
+    }
+    fn ask_force_close(&self) -> oneshot::Receiver<bool> {
+        let (sender, receiver) = oneshot::channel();
+        *self
+            .force_close
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(sender);
+        receiver
+    }
+    fn answer_force_close(&self, accept: bool) -> ForceCloseAnswer {
+        let sender = self
+            .force_close
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        match sender.map(|sender| sender.send(accept)) {
+            Some(Ok(())) => ForceCloseAnswer::Answered,
+            _ => ForceCloseAnswer::NotWaiting,
         }
     }
     fn set_spawn_check(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
@@ -411,6 +440,12 @@ pub(crate) trait UpdateCloser: Send + Sync {
         id: &str,
         executable: &std::path::Path,
     ) -> impl Future<Output = crate::update_close::CloseOutcome> + Send;
+    /// Terminates the app after the user explicitly confirmed it.
+    fn force_close(
+        &self,
+        id: &str,
+        executable: &std::path::Path,
+    ) -> impl Future<Output = crate::update_close::CloseOutcome> + Send;
     fn is_running(
         &self,
         executable: &std::path::Path,
@@ -483,6 +518,9 @@ impl UpdateCloser for NoUpdateCloser {
     async fn close(&self, _: &str, _: &std::path::Path) -> crate::update_close::CloseOutcome {
         crate::update_close::CloseOutcome::StillRunning
     }
+    async fn force_close(&self, _: &str, _: &std::path::Path) -> crate::update_close::CloseOutcome {
+        crate::update_close::CloseOutcome::StillRunning
+    }
     fn is_running(&self, _: &std::path::Path) -> Result<bool, crate::update_close::ProbeError> {
         Err(crate::update_close::ProbeError::Unsupported)
     }
@@ -540,6 +578,22 @@ where
         match operation {
             Some(operation) => operation.cancel().await,
             None => CancelResult::NotRunning,
+        }
+    }
+
+    /// Delivers the user's answer to an update waiting in `AwaitingForceClose`.
+    pub(crate) fn answer_force_close(&self, id: &str, accept: bool) -> ForceCloseAnswer {
+        let operation = self
+            .boundaries
+            .claims
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .operations
+            .get(id)
+            .cloned();
+        match operation {
+            Some(operation) => operation.answer_force_close(accept),
+            None => ForceCloseAnswer::NotWaiting,
         }
     }
 
@@ -915,47 +969,66 @@ where
     if cancelled(sender, operation) {
         return cleanup(installer, InstallResult::Cancelled);
     }
-    let (current, selection) =
-        if let (Some(closer), Some(info), Some(target)) = (&closer, &update_info, &target) {
-            progress.phase(ProgressPhase::Closing);
-            // Do not drop an in-flight IPC quit: it owns correlated request cleanup.
-            let outcome = closer.close(id, &info.executable).await;
-            if cancelled(sender, operation) {
-                return cleanup(installer, InstallResult::Cancelled);
-            }
-            if outcome != crate::update_close::CloseOutcome::Closed {
+    let (current, selection) = if let (Some(closer), Some(info), Some(target)) =
+        (&closer, &update_info, &target)
+    {
+        progress.phase(ProgressPhase::Closing);
+        // Do not drop an in-flight IPC quit: it owns correlated request cleanup.
+        let outcome = closer.close(id, &info.executable).await;
+        if cancelled(sender, operation) {
+            return cleanup(installer, InstallResult::Cancelled);
+        }
+        if outcome != crate::update_close::CloseOutcome::Closed {
+            // Keep the verified installer while the user decides whether to kill the app.
+            let answer = operation.ask_force_close();
+            progress.phase(ProgressPhase::AwaitingForceClose);
+            let accepted = tokio::select! {
+                biased;
+                _ = operation.cancelled() => return cleanup(installer, InstallResult::Cancelled),
+                answer = answer => answer.unwrap_or(false),
+            };
+            if !accepted {
                 return cleanup(installer, InstallResult::AppStillRunning);
             }
-            let latest = tokio::select! {
-                biased;
-                _ = operation.cancelled() => return cleanup(installer, InstallResult::Cancelled),
-                result = boundaries.feed.fetch() => match result {
-                    Ok(catalog) => catalog,
-                    Err(_) => return cleanup(installer, InstallResult::FeedFailed),
-                },
-            };
-            let selected = match selection.revalidate(&latest) {
-                Ok(selection) => selection,
-                Err(_) => return cleanup(installer, InstallResult::ReleaseChanged),
-            };
-            let detection = tokio::select! {
-                biased;
-                _ = operation.cancelled() => return cleanup(installer, InstallResult::Cancelled),
-                result = boundaries.detector.detect_update(&latest, selected.app()) => result,
-            };
-            if let Err(result) = check_update(detection, target, Some(info)) {
-                return cleanup(installer, result);
-            }
+            progress.phase(ProgressPhase::Closing);
+            let forced = closer.force_close(id, &info.executable).await;
             if cancelled(sender, operation) {
                 return cleanup(installer, InstallResult::Cancelled);
             }
-            let closer = closer.clone();
-            let executable = info.executable.clone();
-            operation.set_spawn_check(move || closer.is_running(&executable) == Ok(false));
-            (latest, selected)
-        } else {
-            (current, selection)
+            if forced != crate::update_close::CloseOutcome::Closed {
+                return cleanup(installer, InstallResult::AppStillRunning);
+            }
+        }
+        let latest = tokio::select! {
+            biased;
+            _ = operation.cancelled() => return cleanup(installer, InstallResult::Cancelled),
+            result = boundaries.feed.fetch() => match result {
+                Ok(catalog) => catalog,
+                Err(_) => return cleanup(installer, InstallResult::FeedFailed),
+            },
         };
+        let selected = match selection.revalidate(&latest) {
+            Ok(selection) => selection,
+            Err(_) => return cleanup(installer, InstallResult::ReleaseChanged),
+        };
+        let detection = tokio::select! {
+            biased;
+            _ = operation.cancelled() => return cleanup(installer, InstallResult::Cancelled),
+            result = boundaries.detector.detect_update(&latest, selected.app()) => result,
+        };
+        if let Err(result) = check_update(detection, target, Some(info)) {
+            return cleanup(installer, result);
+        }
+        if cancelled(sender, operation) {
+            return cleanup(installer, InstallResult::Cancelled);
+        }
+        let closer = closer.clone();
+        let executable = info.executable.clone();
+        operation.set_spawn_check(move || closer.is_running(&executable) == Ok(false));
+        (latest, selected)
+    } else {
+        (current, selection)
+    };
     let mut running = match boundaries
         .launcher
         .launch(&installer, operation.clone())
@@ -1097,6 +1170,23 @@ impl UpdateCloser for NativeUpdateCloser {
                 &id,
                 &executable,
                 &hub,
+                &crate::update_close::SystemProcessProbe,
+                Duration::from_secs(5),
+            ))
+        })
+        .await
+        .unwrap_or(crate::update_close::CloseOutcome::StillRunning)
+    }
+    async fn force_close(
+        &self,
+        _: &str,
+        executable: &std::path::Path,
+    ) -> crate::update_close::CloseOutcome {
+        let executable = executable.to_owned();
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(crate::update_close::force_close_for_update(
+                &executable,
+                &crate::update_close::SystemProcessProbe,
                 &crate::update_close::SystemProcessProbe,
                 Duration::from_secs(5),
             ))

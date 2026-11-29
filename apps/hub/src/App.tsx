@@ -31,6 +31,7 @@ import {
 import { CatalogView } from './catalog';
 import { useCatalogInstalls, type CatalogInstalls } from './catalog/install/use-installs';
 import { InstallAction } from './catalog/install/action';
+import { ForceCloseDialog } from './catalog/install/force-close-dialog';
 import { availableUpdate } from './catalog/update';
 import { diskCache, loadCatalog, OFFICIAL_CATALOG_URL, webFetcher, type CatalogState } from './catalog/loader';
 import { projectCatalog } from './catalog/mapping';
@@ -655,6 +656,9 @@ export function FlyoutPanel({
   const refreshAppsRef = useRef(onAppsRefresh);
   refreshAppsRef.current = onAppsRefresh;
   const installs = useCatalogInstalls(native && !!onAppsRefresh, apps, onAppsRefresh);
+  const forceCloseId = [...installs.entries].find(
+    ([, entry]) => entry.status === 'running' && entry.progress.phase === 'awaitingForceClose' && !entry.forceCloseAnswered,
+  )?.[0];
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each visibility cycle must refresh apps even when the visible flag stays true.
   useEffect(() => {
     if (visibility?.visible) refreshAppsRef.current?.();
@@ -1188,6 +1192,14 @@ export function FlyoutPanel({
               setActive('catalog');
             }}
             onDontShowChange={(dontShow) => store.change({ showNewsOnOpen: !dontShow })}
+          />
+        )}
+        {forceCloseId !== undefined && (
+          <ForceCloseDialog
+            key={forceCloseId}
+            name={apps.find((app) => app.id === forceCloseId)?.name ?? forceCloseId}
+            accent={shown.accent}
+            onAnswer={(accept) => installs.answerForceClose(forceCloseId, accept)}
           />
         )}
       </main>

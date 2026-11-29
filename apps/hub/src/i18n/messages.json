@@ -249,7 +249,10 @@
       "sampleFoot": "Muestra de diseño · acciones de instalación ilustrativas."
     },
     "update": {
-      "confirm": { "title": "Confirmar actualización", "body": "¿Descargar y actualizar {app}: {currentVersion} → {version} desde {host}?" },
+      "confirm": {
+        "title": "Confirmar actualización",
+        "body": "¿Descargar y actualizar {app}: {currentVersion} → {version} desde {host}? Se cerrará {app} para instalar."
+      },
       "action": "Actualizar a v{version}",
       "actionFor": "Actualizar {name} a v{version}",
       "stale": "Catálogo desactualizado; actualízalo antes de actualizar la app.",
@@ -286,8 +289,15 @@
         "downloading": "Descargando…",
         "verifying": "Verificando…",
         "closing": "Cerrando app…",
+        "awaitingForceClose": "Esperando confirmación para forzar el cierre…",
         "installing": "Instalando…",
         "detecting": "Comprobando instalación…"
+      },
+      "forceClose": {
+        "title": "{name} sigue abierta",
+        "description": "No se pudo cerrar sola. ¿Forzar el cierre e instalar la actualización? Se perderán los cambios sin guardar.",
+        "confirm": "Forzar cierre e instalar",
+        "cancel": "Cancelar"
       },
       "error": {
         "urlNotAllowed": "La URL del instalador no está permitida. Actualiza el catálogo.",
@@ -647,7 +657,10 @@
       "sampleFoot": "Design sample · illustrative installation actions."
     },
     "update": {
-      "confirm": { "title": "Confirm update", "body": "Download and update {app}: {currentVersion} → {version} from {host}?" },
+      "confirm": {
+        "title": "Confirm update",
+        "body": "Download and update {app}: {currentVersion} → {version} from {host}? {app} will be closed to install it."
+      },
       "action": "Update to v{version}",
       "actionFor": "Update {name} to v{version}",
       "stale": "Outdated catalog; refresh it before updating the app.",
@@ -684,8 +697,15 @@
         "downloading": "Downloading…",
         "verifying": "Verifying…",
         "closing": "Closing app…",
+        "awaitingForceClose": "Waiting to confirm force close…",
         "installing": "Installing…",
         "detecting": "Checking installation…"
+      },
+      "forceClose": {
+        "title": "{name} is still running",
+        "description": "It could not close on its own. Force it to close and install the update? Unsaved changes will be lost.",
+        "confirm": "Force close and install",
+        "cancel": "Cancel"
       },
       "error": {
         "urlNotAllowed": "The installer URL is not allowed. Refresh the catalog.",

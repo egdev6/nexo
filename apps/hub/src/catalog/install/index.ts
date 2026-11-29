@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-export type InstallPhase = 'fetching' | 'awaitingApproval' | 'downloading' | 'verifying' | 'closing' | 'installing' | 'detecting';
+export type InstallPhase = 'fetching' | 'awaitingApproval' | 'downloading' | 'verifying' | 'closing' | 'awaitingForceClose' | 'installing' | 'detecting';
 export interface InstallProgress {
   id: string;
   phase: InstallPhase;
@@ -56,6 +56,9 @@ export function installApp(id: string): Promise<InstallResult> {
 }
 export function updateApp(id: string): Promise<UpdateResult> {
   return invoke<UpdateResult>('update_app', { id });
+}
+export function answerForceClose(id: string, accept: boolean) {
+  return invoke<{ status: 'answered' | 'notWaiting' }>('answer_force_close', { id, accept });
 }
 export function cancelInstall(id: string): Promise<CancelResult> {
   return invoke<CancelResult>('cancel_install', { id });

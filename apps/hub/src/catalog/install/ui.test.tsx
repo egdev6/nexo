@@ -12,6 +12,7 @@ configure({ getElementError: (message) => new Error(message?.split('\n')[0] ?? '
 const native = vi.hoisted(() => ({
   install: vi.fn(),
   cancel: vi.fn(),
+  answerForceClose: vi.fn(),
   listen: vi.fn(),
   stop: vi.fn(),
   invoke: vi.fn(),
@@ -19,7 +20,12 @@ const native = vi.hoisted(() => ({
   receive: undefined as undefined | ((progress: InstallProgress) => void),
   locale: 'es' as Language,
 }));
-vi.mock('./index', () => ({ installApp: native.install, cancelInstall: native.cancel, onInstallProgress: native.listen }));
+vi.mock('./index', () => ({
+  installApp: native.install,
+  cancelInstall: native.cancel,
+  answerForceClose: native.answerForceClose,
+  onInstallProgress: native.listen,
+}));
 vi.mock('../loader', async (importOriginal) => ({ ...(await importOriginal<typeof import('../loader')>()), loadCatalog: native.load }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: native.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
@@ -100,6 +106,7 @@ beforeEach(() => {
   native.receive = undefined;
   native.install.mockReset();
   native.cancel.mockReset();
+  native.answerForceClose.mockReset();
   native.listen.mockReset();
   native.stop.mockReset();
   native.invoke.mockReset();
@@ -205,7 +212,15 @@ it('offers installation for an unknown app targeted from News', () => {
       apps={[{ ...alfa, statusKnown: false, installationState: 'unknown' }]}
       targetAppId="alfa"
       catalog={catalog}
-      installs={{ entries: new Map(), connection: 'ready', start, startUpdate: vi.fn(), cancel: vi.fn(), retryConnection: vi.fn() }}
+      installs={{
+        entries: new Map(),
+        connection: 'ready',
+        start,
+        startUpdate: vi.fn(),
+        cancel: vi.fn(),
+        answerForceClose: vi.fn(),
+        retryConnection: vi.fn(),
+      }}
     />,
   );
   expect((card('Alfa').getByRole('button', { name: 'Instalar Alfa' }) as HTMLButtonElement).disabled).toBe(false);
@@ -233,7 +248,10 @@ it('tracks phases, determinate and indeterminate downloads, cancellation races a
   act(() => native.receive!({ id: 'alfa', phase: 'downloading', received: 7 }));
   expect(card('Alfa').getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
   act(() => native.receive!({ id: 'alfa', phase: 'verifying' }));
+  act(() => native.receive?.({ id: 'alfa', phase: 'awaitingForceClose' }));
   expect(card('Alfa').getByText('Verificando…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(native.answerForceClose).not.toHaveBeenCalled();
   fireEvent.click(card('Alfa').getByRole('button', { name: 'Cancelar Alfa' }));
   await waitFor(() => expect(native.cancel).toHaveBeenCalledExactlyOnceWith('alfa'));
   expect(await card('Alfa').findByText('La instalación ya ha comenzado; no se puede cancelar.')).toBeTruthy();
