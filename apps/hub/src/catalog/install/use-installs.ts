@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HubApp } from '../../model';
-import { cancelInstall, installApp, updateApp, onInstallProgress, type InstallError, type InstallPhase, type InstallProgress } from './index';
+import {
+  answerForceClose as sendForceCloseAnswer,
+  cancelInstall,
+  installApp,
+  updateApp,
+  onInstallProgress,
+  type InstallError,
+  type InstallPhase,
+  type InstallProgress,
+} from './index';
 
 type Operation = 'install' | 'update';
 type DisplayError = InstallError | { status: 'unexpected' | 'appStillRunning' } | { status: 'versionMismatch'; version: string };
@@ -8,6 +17,7 @@ type Running = {
   status: 'running';
   operation: Operation;
   progress: InstallProgress;
+  forceCloseAnswered?: true;
   cancelling: boolean;
   cancelError?: 'cancelFailed' | 'cleanupFailed';
   cleanupFailed?: boolean;
@@ -17,8 +27,15 @@ export type InstallEntry =
   | { status: 'error'; operation: Operation; error: DisplayError; cleanupFailed?: boolean }
   | { status: 'installed' | 'installedUnverified'; operation: 'install' }
   | { status: 'updated' | 'upToDate'; operation: 'update'; version: string };
-type Claim = { operation: Operation; phase: InstallPhase; cancelling: boolean; cancelError?: Running['cancelError']; cleanupFailed?: boolean };
-const phases: InstallPhase[] = ['fetching', 'awaitingApproval', 'downloading', 'verifying', 'closing', 'installing', 'detecting'];
+type Claim = {
+  operation: Operation;
+  phase: InstallPhase;
+  forceCloseAnswered?: true;
+  cancelling: boolean;
+  cancelError?: Running['cancelError'];
+  cleanupFailed?: boolean;
+};
+const phases: InstallPhase[] = ['fetching', 'awaitingApproval', 'downloading', 'verifying', 'closing', 'awaitingForceClose', 'installing', 'detecting'];
 
 /** Owned by the flyout, not the unmounting catalog tab; native remains the authority. */
 export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?: () => void) {
@@ -69,11 +86,13 @@ export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?:
         return;
       }
       if (!claim || phases.indexOf(progress.phase) < phases.indexOf(claim.phase)) return;
+      if (progress.phase === 'awaitingForceClose' && (claim.operation !== 'update' || claim.forceCloseAnswered)) return;
       claim.phase = progress.phase;
       put(progress.id, {
         status: 'running',
         operation: claim.operation,
         progress,
+        forceCloseAnswered: claim.forceCloseAnswered,
         cancelling: claim.cancelling,
         cancelError: claim.cancelError,
         cleanupFailed: claim.cleanupFailed,
@@ -149,6 +168,18 @@ export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?:
       });
   }
 
+  function answerForceClose(id: string, accept: boolean) {
+    const claim = claims.current.get(id);
+    const current = entriesRef.current.get(id);
+    if (claim?.phase !== 'awaitingForceClose' || claim.forceCloseAnswered || current?.status !== 'running') return;
+    claim.forceCloseAnswered = true;
+    // Accepting resumes closing; the backend repeats that phase before installing.
+    if (accept) claim.phase = 'closing';
+    put(id, { ...current, forceCloseAnswered: true, progress: { ...current.progress, phase: claim.phase } });
+    // update_app owns the outcome, even if the answer could not be delivered or was no longer needed.
+    void sendForceCloseAnswer(id, accept).catch(() => {});
+  }
+
   function cancel(id: string) {
     const claim = claims.current.get(id);
     if (!claim || claim.cancelling || phases.indexOf(claim.phase) >= phases.indexOf('installing')) return;
@@ -182,6 +213,7 @@ export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?:
     start,
     startUpdate: (id: string) => start(id, 'update'),
     cancel,
+    answerForceClose,
     retryConnection: () => setAttempt((value) => value + 1),
   };
 }

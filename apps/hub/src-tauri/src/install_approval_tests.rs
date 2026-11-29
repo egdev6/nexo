@@ -39,13 +39,13 @@ fn update_confirmation_shows_both_versions_and_host_in_both_languages() {
     assert_eq!(en.title, "Confirm update");
     assert_eq!(
         en.body,
-        "Download and update Antena: 1.0.0 → 1.2.3 from github.com?"
+        "Download and update Antena: 1.0.0 → 1.2.3 from github.com? Antena will be closed to install it."
     );
     let es = update_approval_text(&request("es"), "1.0.0").expect("Spanish update");
     assert_eq!(es.title, "Confirmar actualización");
     assert_eq!(
         es.body,
-        "¿Descargar y actualizar Antena: 1.0.0 → 1.2.3 desde github.com?"
+        "¿Descargar y actualizar Antena: 1.0.0 → 1.2.3 desde github.com? Se cerrará Antena para instalar."
     );
     assert_eq!(update_approval_text(&request("unknown"), "1.0.0"), Some(en));
 }
@@ -62,7 +62,7 @@ fn update_confirmation_preserves_values_and_rejects_nul() {
     let text = update_approval_text(&injected, "{app}").unwrap();
     assert_eq!(
         text.body,
-        "Download and update App {currentVersion}: {app} → {host} from github.com/{version}?"
+        "Download and update App {currentVersion}: {app} → {host} from github.com/{version}? App {currentVersion} will be closed to install it."
     );
     for bad in [
         ApprovalRequest {
@@ -274,7 +274,7 @@ fn windows_update_dialog_uses_default_no_and_rejects_invalid_text() {
         );
         assert_eq!(
             calls[0].body,
-            "Download and update Antena: 1.0.0 → 1.2.3 from github.com?"
+            "Download and update Antena: 1.0.0 → 1.2.3 from github.com? Antena will be closed to install it."
                 .encode_utf16()
                 .chain(Some(0))
                 .collect::<Vec<_>>()

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cancelInstall, installApp, onInstallProgress, updateApp } from './index';
+import { answerForceClose, cancelInstall, installApp, onInstallProgress, updateApp } from './index';
 
 const native = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }));
@@ -37,6 +37,15 @@ describe('install client', () => {
     expect(native.invoke).toHaveBeenCalledWith('update_app', { id: 'minimal' });
     native.invoke.mockRejectedValueOnce('native error');
     await expect(updateApp('minimal')).rejects.toBe('native error');
+  });
+  it('sends the explicit force-close decision by app ID and preserves both acknowledgements', async () => {
+    native.invoke.mockResolvedValueOnce({ status: 'answered' }).mockResolvedValueOnce({ status: 'notWaiting' });
+    await expect(answerForceClose('antena', true)).resolves.toEqual({ status: 'answered' });
+    await expect(answerForceClose('antena', false)).resolves.toEqual({ status: 'notWaiting' });
+    expect(native.invoke.mock.calls).toEqual([
+      ['answer_force_close', { id: 'antena', accept: true }],
+      ['answer_force_close', { id: 'antena', accept: false }],
+    ]);
   });
   it('passes cancellation through without confusing the native outcomes', async () => {
     for (const result of ['cancelled', 'tooLate', 'notRunning', 'cleanupFailed']) {

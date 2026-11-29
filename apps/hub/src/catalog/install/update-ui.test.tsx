@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App, { FlyoutPanel } from '../../App';
 import { parseCatalog, type Catalog } from '../format';
 import { availableUpdate } from '../update';
 import { defaultSettings } from '../../sample';
 import type { HubApp, Language } from '../../model';
-import type { InstallProgress } from './index';
+import type { InstallProgress, UpdateResult } from './index';
 
 const native = vi.hoisted(() => ({
   update: vi.fn(),
   install: vi.fn(),
   cancel: vi.fn(),
+  answerForceClose: vi.fn(),
   listen: vi.fn(),
   invoke: vi.fn(),
   load: vi.fn(),
@@ -19,7 +20,13 @@ const native = vi.hoisted(() => ({
   publish: undefined as undefined | ((value: unknown) => void),
   locale: 'es' as Language,
 }));
-vi.mock('./index', () => ({ updateApp: native.update, installApp: native.install, cancelInstall: native.cancel, onInstallProgress: native.listen }));
+vi.mock('./index', () => ({
+  updateApp: native.update,
+  installApp: native.install,
+  cancelInstall: native.cancel,
+  answerForceClose: native.answerForceClose,
+  onInstallProgress: native.listen,
+}));
 vi.mock('../loader', async (original) => ({ ...(await original<typeof import('../loader')>()), loadCatalog: native.load }));
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: native.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
@@ -114,6 +121,24 @@ const show = async (
   return { ...view, refresh };
 };
 
+function emitProgress(phase: InstallProgress['phase']) {
+  const receive = native.receive;
+  if (!receive) throw new Error('Install progress listener was not registered');
+  act(() => receive({ id: 'antena', phase }));
+}
+
+async function startClosingUpdate() {
+  const run = deferred<UpdateResult>();
+  native.update.mockReturnValueOnce(run.promise);
+  const view = await show();
+  fireEvent.click(screen.getByRole('button', { name: /Actualizar a v|Update to v/ }));
+  expect(native.update).toHaveBeenCalledExactlyOnceWith('antena');
+  emitProgress('closing');
+  return { ...view, run };
+}
+
+const appStillRunning = 'La app sigue abierta o no se pudo confirmar su cierre. Ciérrala y reintenta.';
+
 beforeEach(() => {
   native.locale = 'es';
   native.receive = undefined;
@@ -121,6 +146,8 @@ beforeEach(() => {
   native.update.mockReset();
   native.install.mockReset();
   native.cancel.mockReset();
+  native.answerForceClose.mockReset();
+  native.answerForceClose.mockResolvedValue({ status: 'answered' });
   native.listen.mockReset();
   native.invoke.mockReset();
   native.load.mockReset();
@@ -313,11 +340,17 @@ it('tracks update progress, fences open, supports cancellation before launch and
   fireEvent.click(start);
   expect(native.update).toHaveBeenCalledExactlyOnceWith('antena');
   expect(screen.getByText('Consultando catálogo…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   expect((screen.getByRole('button', { name: 'Abrir Antena' }) as HTMLButtonElement).disabled).toBe(true);
+  emitProgress('awaitingApproval');
+  expect(screen.getByText('Esperando confirmación…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   act(() => native.receive!({ id: 'antena', phase: 'downloading', received: 50, total: 100 }));
   expect(screen.getByRole('progressbar', { name: 'Descarga de Antena' }).getAttribute('aria-valuenow')).toBe('50');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   act(() => native.receive!({ id: 'antena', phase: 'verifying' }));
   expect(screen.getByText('Verificando…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   act(() => native.receive!({ id: 'antena', phase: 'closing' }));
   expect(screen.getByText('Cerrando app…')).toBeTruthy();
   native.locale = 'en';
@@ -340,6 +373,126 @@ it('tracks update progress, fences open, supports cancellation before launch and
   native.locale = 'en';
   rerender(<FlyoutPanel apps={[installed('2.0.0')]} news={[]} catalogState={{ status: 'ready', catalog: catalog() }} onAppsRefresh={refresh} />);
   expect(screen.getByText('Updated to v2.0.0.')).toBeTruthy();
+});
+
+it('shows one Spanish force-close dialog and resumes the same update after confirmation', async () => {
+  const answer = deferred<{ status: 'answered' }>();
+  native.answerForceClose.mockReturnValueOnce(answer.promise);
+  const { run, refresh, rerender } = await startClosingUpdate();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+
+  emitProgress('awaitingForceClose');
+  const dialog = screen.getByRole('alertdialog', {
+    name: 'Antena sigue abierta',
+    description: 'No se pudo cerrar sola. ¿Forzar el cierre e instalar la actualización? Se perderán los cambios sin guardar.',
+  });
+  expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+  expect(screen.getByText('Esperando confirmación para forzar el cierre…')).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Cancelar' })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Forzar cierre e instalar' }));
+
+  expect(native.answerForceClose).toHaveBeenCalledExactlyOnceWith('antena', true);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByText('Cerrando app…')).toBeTruthy();
+  expect(refresh).not.toHaveBeenCalled();
+  emitProgress('awaitingForceClose');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  emitProgress('closing');
+  expect(screen.getByText('Cerrando app…')).toBeTruthy();
+  emitProgress('installing');
+  expect(screen.getByText('Instalando…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Cancelar Antena' })).toBeNull();
+  emitProgress('detecting');
+  expect(screen.getByText('Comprobando instalación…')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await act(async () => run.resolve({ status: 'updated', version: '2.0.0' }));
+
+  expect(native.update).toHaveBeenCalledExactlyOnceWith('antena');
+  expect(native.cancel).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledOnce();
+  rerender(<FlyoutPanel apps={[installed('2.0.0')]} news={[]} catalogState={{ status: 'ready', catalog: catalog() }} onAppsRefresh={refresh} />);
+  expect(screen.getByText('2.0.0')).toBeTruthy();
+  expect(screen.getByText('Actualizada a v2.0.0.')).toBeTruthy();
+  expect(button()).toBeNull();
+  await act(async () => answer.resolve({ status: 'answered' }));
+});
+
+it.each(['Cancel', 'Escape'] as const)('declines force close with %s without closing the flyout', async (method) => {
+  const { run, refresh } = await startClosingUpdate();
+  emitProgress('awaitingForceClose');
+  const dialog = screen.getByRole('alertdialog');
+  if (method === 'Cancel') fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+  else fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+
+  expect(native.answerForceClose).toHaveBeenCalledExactlyOnceWith('antena', false);
+  expect(native.invoke).not.toHaveBeenCalledWith('hide_flyout');
+  expect(native.cancel).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => run.resolve({ status: 'appStillRunning' }));
+  expect(screen.getByRole('alert').textContent).toBe(appStillRunning);
+  expect(button()?.textContent).toBe('Actualizar a v2.0.0');
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('localizes the force-close decision and waiting status in English', async () => {
+  const { run, refresh, rerender } = await startClosingUpdate();
+  emitProgress('awaitingForceClose');
+  native.locale = 'en';
+  rerender(<FlyoutPanel apps={[installed()]} news={[]} catalogState={{ status: 'ready', catalog: catalog() }} onAppsRefresh={refresh} />);
+
+  const dialog = screen.getByRole('alertdialog', {
+    name: 'Antena is still running',
+    description: 'It could not close on its own. Force it to close and install the update? Unsaved changes will be lost.',
+  });
+  expect(within(dialog).getByRole('button', { name: 'Force close and install' })).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  expect(screen.getByText('Waiting to confirm force close…')).toBeTruthy();
+  expect(native.answerForceClose).not.toHaveBeenCalled();
+  await act(async () => run.resolve({ status: 'cancelled' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(native.answerForceClose).not.toHaveBeenCalled();
+});
+
+it.each(['notWaiting', 'rejected'] as const)('still uses the native update outcome when the answer is %s', async (result) => {
+  if (result === 'notWaiting') native.answerForceClose.mockResolvedValueOnce({ status: result });
+  else native.answerForceClose.mockRejectedValueOnce(new Error('answer was not delivered'));
+
+  const { run, refresh } = await startClosingUpdate();
+  emitProgress('awaitingForceClose');
+  const dialog = screen.getByRole('alertdialog');
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Forzar cierre e instalar' }));
+  });
+  expect(native.answerForceClose).toHaveBeenCalledExactlyOnceWith('antena', true);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Cerrando app…')).toBeTruthy();
+  await act(async () => run.resolve({ status: 'appStillRunning' }));
+
+  expect(screen.getByRole('alert').textContent).toBe(appStillRunning);
+  expect(native.update).toHaveBeenCalledExactlyOnceWith('antena');
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('honors an operation cancellation racing the transition to force-close confirmation', async () => {
+  const { run, refresh } = await startClosingUpdate();
+  const cancel = screen.getByRole('button', { name: 'Cancelar Antena' });
+
+  act(() => {
+    emitProgress('awaitingForceClose');
+    fireEvent.click(cancel);
+  });
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith('antena');
+  await act(async () => run.resolve({ status: 'cancelled' }));
+
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(native.answerForceClose).not.toHaveBeenCalled();
+  expect(button()?.textContent).toBe('Actualizar a v2.0.0');
+  expect(refresh).not.toHaveBeenCalled();
 });
 
 it('keeps tracking during an unknown detection and returns to idle after cancellation', async () => {
@@ -384,7 +537,7 @@ it('explains manual close failures in both languages and retries the update by i
   native.update.mockResolvedValueOnce({ status: 'appStillRunning' }).mockResolvedValueOnce({ status: 'cancelled' });
   const { rerender, refresh } = await show();
   fireEvent.click(button()!);
-  expect((await screen.findByRole('alert')).textContent).toBe('La app sigue abierta o no se pudo confirmar su cierre. Ciérrala y reintenta.');
+  expect((await screen.findByRole('alert')).textContent).toBe(appStillRunning);
   native.locale = 'en';
   rerender(<FlyoutPanel apps={[installed()]} news={[]} catalogState={{ status: 'ready', catalog: catalog() }} onAppsRefresh={refresh} />);
   expect(screen.getByRole('alert').textContent).toBe('The app is still running or its exit could not be confirmed. Close it and retry.');
