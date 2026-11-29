@@ -33,6 +33,8 @@ vi.mock('@tauri-apps/api/core', () => ({
       ];
     if (command === 'local_catalog_refresh') throw 'nexo.local.catalogUnreadable';
     if (command === 'local_app_icon' || command === 'apply_saved_language') return null;
+    if (command === 'self_update_check') return null;
+    if (command === 'app_version') return '0.1.0';
     throw new Error(`Unexpected canvas bridge command: ${command}`);
   },
 }));
@@ -140,7 +142,7 @@ const apps: HubApp[] = [
   },
 ];
 const catalog: Catalog = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   apps: apps.map((app) => ({
     id: app.id,
     name: app.name,
