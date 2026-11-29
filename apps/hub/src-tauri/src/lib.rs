@@ -140,6 +140,20 @@ async fn cancel_install(
     Ok(service.cancel_install(&id).await)
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn answer_force_close(
+    window: WebviewWindow,
+    service: State<'_, install_service::NativeService>,
+    id: String,
+    accept: bool,
+) -> install_service::ForceCloseAnswer {
+    if window.label() != "main" {
+        return install_service::ForceCloseAnswer::NotWaiting;
+    }
+    service.answer_force_close(&id, accept)
+}
+
 #[cfg(not(windows))]
 #[tauri::command]
 async fn installed_apps(app: AppHandle) -> Result<(), String> {
@@ -757,6 +771,7 @@ pub fn run() {
             install_app,
             update_app,
             cancel_install,
+            answer_force_close,
             local_apps::windows::local_apps_list,
             local_apps::windows::local_app_pick_executable,
             local_apps::windows::local_app_pick_icon_file,

@@ -1,6 +1,7 @@
 use super::{
-    CloseOutcome, PluginQuit, ProbeError, ProcessEntry, ProcessProbe, ProcessSnapshot, QuitAnswer,
-    SystemProcessProbe, close_for_update, scan_process_ids, scan_processes,
+    CloseOutcome, PluginQuit, ProbeError, ProcessEntry, ProcessProbe, ProcessSnapshot,
+    ProcessTerminator, QuitAnswer, SystemProcessProbe, close_for_update, force_close_for_update,
+    scan_process_ids, scan_processes,
 };
 use std::{
     cell::RefCell,
@@ -18,6 +19,8 @@ const WAIT: Duration = Duration::from_millis(250);
 enum Event {
     Quit(String),
     Probe(PathBuf),
+    Ids(PathBuf),
+    Terminate(u32, PathBuf),
 }
 type Events = Rc<RefCell<Vec<Event>>>;
 
@@ -398,4 +401,102 @@ fn system_probe_matches_current_executable_and_not_other_paths() {
         SystemProcessProbe.is_running(Path::new("relative.exe")),
         Err(ProbeError::Failed)
     );
+}
+
+struct FakeTerminator {
+    ids: Result<Vec<u32>, ProbeError>,
+    failing: Vec<u32>,
+    events: Events,
+}
+impl ProcessTerminator for FakeTerminator {
+    fn matching_ids(&self, exe: &Path) -> Result<Vec<u32>, ProbeError> {
+        self.events.borrow_mut().push(Event::Ids(exe.to_path_buf()));
+        self.ids.clone()
+    }
+    fn terminate(&self, id: u32, exe: &Path) -> Result<(), ProbeError> {
+        self.events
+            .borrow_mut()
+            .push(Event::Terminate(id, exe.to_path_buf()));
+        if self.failing.contains(&id) {
+            Err(ProbeError::Failed)
+        } else {
+            Ok(())
+        }
+    }
+}
+fn terminator(
+    ids: Result<Vec<u32>, ProbeError>,
+    failing: Vec<u32>,
+    events: &Events,
+) -> FakeTerminator {
+    FakeTerminator {
+        ids,
+        failing,
+        events: events.clone(),
+    }
+}
+fn ids_event() -> Event {
+    Event::Ids(PathBuf::from(EXE))
+}
+fn terminate_event(id: u32) -> Event {
+    Event::Terminate(id, PathBuf::from(EXE))
+}
+
+#[tokio::test(start_paused = true)]
+async fn force_close_terminates_every_matching_process_and_confirms_exit() {
+    let (_, probe, events) = fakes(None, [Ok(true), Ok(false)], None);
+    let killer = terminator(Ok(vec![41, 42]), vec![], &events);
+    assert_eq!(
+        force_close_for_update(Path::new(EXE), &killer, &probe, WAIT).await,
+        CloseOutcome::Closed
+    );
+    assert_eq!(
+        *events.borrow(),
+        [
+            ids_event(),
+            terminate_event(41),
+            terminate_event(42),
+            probe_event(),
+            probe_event()
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn force_close_never_terminates_when_the_processes_cannot_be_identified() {
+    for ids in [Err(ProbeError::Failed), Err(ProbeError::Unsupported)] {
+        let (_, probe, events) = fakes(None, [], None);
+        let killer = terminator(ids, vec![], &events);
+        assert_eq!(
+            force_close_for_update(Path::new(EXE), &killer, &probe, WAIT).await,
+            CloseOutcome::StillRunning
+        );
+        assert_eq!(*events.borrow(), [ids_event()]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn force_close_reports_still_running_when_exit_is_not_confirmed() {
+    for fallback in [Ok(true), Err(ProbeError::Failed)] {
+        let (_, probe, events) = fakes(None, [], Some(fallback));
+        let killer = terminator(Ok(vec![41]), vec![41], &events);
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            force_close_for_update(Path::new(EXE), &killer, &probe, WAIT).await,
+            CloseOutcome::StillRunning
+        );
+        assert!(start.elapsed() <= WAIT);
+        assert_eq!(events.borrow()[..2], [ids_event(), terminate_event(41)]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn force_close_with_no_matching_process_only_confirms_exit() {
+    let (_, probe, events) = fakes(None, [Ok(false)], None);
+    let killer = terminator(Ok(vec![]), vec![], &events);
+    assert_eq!(
+        force_close_for_update(Path::new(EXE), &killer, &probe, WAIT).await,
+        CloseOutcome::Closed
+    );
+    assert_eq!(*events.borrow(), [ids_event(), probe_event()]);
 }

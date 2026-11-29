@@ -3,9 +3,9 @@ use crate::install_download::{Body, Network, NetworkError, Response, ResponseKin
 use crate::install_feed::{CatalogFeed, FeedError, FreshCatalog, NativeFeed};
 use crate::install_launcher::LaunchError;
 use crate::install_service::{
-    CancelResult, CancellableNetwork, Detection, InstallDetector, InstallLauncher, InstallProgress,
-    InstallResult, InstallService, InstallWorkspace, Installer, Monitor, Operation,
-    ProgressReporter, ProgressSink, UpdateCloser, UpdateDetection,
+    CancelResult, CancellableNetwork, Detection, ForceCloseAnswer, InstallDetector,
+    InstallLauncher, InstallProgress, InstallResult, InstallService, InstallWorkspace, Installer,
+    Monitor, Operation, ProgressReporter, ProgressSink, UpdateCloser, UpdateDetection,
 };
 use crate::install_service_tests::document;
 use crate::install_workspace::PrepareError;
@@ -33,6 +33,7 @@ struct State {
     documents: Mutex<VecDeque<Result<Value, FeedError>>>,
     observations: Mutex<VecDeque<UpdateDetection>>,
     close: Mutex<CloseOutcome>,
+    force: Mutex<CloseOutcome>,
     probe: Mutex<Result<bool, ProbeError>>,
     approved: AtomicBool,
     cleanup_fails: AtomicBool,
@@ -57,6 +58,7 @@ impl State {
                 .into(),
             ),
             close: Mutex::new(CloseOutcome::Closed),
+            force: Mutex::new(CloseOutcome::Closed),
             probe: Mutex::new(Ok(false)),
             approved: AtomicBool::new(true),
             cleanup_fails: AtomicBool::new(false),
@@ -199,6 +201,10 @@ impl UpdateCloser for Closer {
             self.0.close_gate.acquire().await.unwrap().forget();
         }
         *self.0.close.lock().unwrap()
+    }
+    async fn force_close(&self, id: &str, exe: &Path) -> CloseOutcome {
+        self.0.log(format!("force_close:{id}:{}", exe.display()));
+        *self.0.force.lock().unwrap()
     }
     fn is_running(&self, exe: &Path) -> Result<bool, ProbeError> {
         self.0.log(format!("probe:{}", exe.display()));
@@ -443,7 +449,6 @@ async fn changed_release_or_observation_aborts_after_download_and_cleans() {
 #[tokio::test]
 async fn failed_close_or_final_process_probe_never_spawns_and_cleans() {
     for (close, probe) in [
-        (CloseOutcome::StillRunning, Ok(false)),
         (CloseOutcome::Closed, Ok(true)),
         (CloseOutcome::Closed, Err(ProbeError::Failed)),
         (CloseOutcome::Closed, Err(ProbeError::Unsupported)),
@@ -459,7 +464,8 @@ async fn failed_close_or_final_process_probe_never_spawns_and_cleans() {
     let state = State::new();
     *state.close.lock().unwrap() = CloseOutcome::StillRunning;
     state.cleanup_fails.store(true, Ordering::SeqCst);
-    assert_eq!(update(&state).await, json!({"status":"cleanupFailed"}));
+    let (result, _) = update_answering(&state, Answer::Decline).await;
+    assert_eq!(result, json!({"status":"cleanupFailed"}));
     assert_eq!(state.active.load(Ordering::SeqCst), 1);
 }
 
@@ -665,4 +671,150 @@ fn semver_precedence_matches_the_ui_table() {
         };
         assert_eq!(got, want, "{a} vs {b}");
     }
+}
+
+enum Answer {
+    Accept,
+    Decline,
+    Cancel,
+}
+
+/// Runs an update whose polite close fails and answers the force-close question.
+async fn update_answering(state: &Arc<State>, answer: Answer) -> (Value, Vec<Value>) {
+    *state.close.lock().unwrap() = CloseOutcome::StillRunning;
+    let service = Arc::new(service(state));
+    let progress = Arc::new(ProgressEvents::default());
+    let updating = {
+        let service = service.clone();
+        let progress = progress.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            service
+                .update_app_with_progress("minimal", "es", progress, Arc::new(Closer(state)))
+                .await
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !progress
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| serde_json::to_value(event).unwrap()["phase"] == "awaitingForceClose")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no force-close question"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    match answer {
+        Answer::Accept => assert_eq!(
+            service.answer_force_close("minimal", true),
+            ForceCloseAnswer::Answered
+        ),
+        Answer::Decline => assert_eq!(
+            service.answer_force_close("minimal", false),
+            ForceCloseAnswer::Answered
+        ),
+        Answer::Cancel => assert_eq!(
+            service.cancel_install("minimal").await,
+            CancelResult::Cancelled
+        ),
+    }
+    let result = serde_json::to_value(updating.await.unwrap()).unwrap();
+    let phases = progress
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap()["phase"].clone())
+        .collect();
+    (result, phases)
+}
+
+#[tokio::test]
+async fn accepted_force_close_kills_the_app_and_installs_the_same_download() {
+    let state = State::new();
+    let (result, phases) = update_answering(&state, Answer::Accept).await;
+    assert_eq!(result, json!({"status":"updated","version":"1.0.0"}));
+    assert_eq!(
+        state.events(),
+        [
+            "feed",
+            "detect",
+            "approval:Minimal:0.9.0:1.0.0:github.com:es",
+            "download",
+            "feed",
+            "detect",
+            "close:minimal:/installed/Minimal.exe",
+            "force_close:minimal:/installed/Minimal.exe",
+            "feed",
+            "detect",
+            "probe:/installed/Minimal.exe",
+            "launch",
+            "wait",
+            "exited",
+            "detect",
+            "cleanup"
+        ]
+    );
+    let closing = phases.iter().position(|phase| phase == "closing").unwrap();
+    assert_eq!(phases[closing + 1], "awaitingForceClose");
+    assert_eq!(phases[closing + 2], "closing");
+    assert_eq!(state.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn declined_or_cancelled_force_close_kills_nothing_and_cleans_up() {
+    for (answer, expected) in [
+        (Answer::Decline, json!({"status":"appStillRunning"})),
+        (Answer::Cancel, json!({"status":"cancelled"})),
+    ] {
+        let state = State::new();
+        let (result, _) = update_answering(&state, answer).await;
+        assert_eq!(result, expected);
+        let events = state.events();
+        assert!(!events.iter().any(|event| event.starts_with("force_close")));
+        assert!(!events.contains(&"launch".into()));
+        assert_eq!(events.last().unwrap(), "cleanup");
+        assert_eq!(state.active.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_force_close_never_spawns_and_cleans_up() {
+    let state = State::new();
+    *state.force.lock().unwrap() = CloseOutcome::StillRunning;
+    let (result, _) = update_answering(&state, Answer::Accept).await;
+    assert_eq!(result, json!({"status":"appStillRunning"}));
+    let events = state.events();
+    assert!(events.contains(&"force_close:minimal:/installed/Minimal.exe".into()));
+    assert!(!events.contains(&"launch".into()));
+    assert_eq!(events.last().unwrap(), "cleanup");
+    assert_eq!(state.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn force_close_answers_need_a_pending_question() {
+    let state = State::new();
+    let service = service(&state);
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert_eq!(
+        update(&state).await,
+        json!({"status":"updated","version":"1.0.0"})
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert!(
+        !state
+            .events()
+            .iter()
+            .any(|event| event.starts_with("force_close"))
+    );
 }
