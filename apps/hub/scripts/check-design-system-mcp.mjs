@@ -61,9 +61,7 @@ export async function checkDesignSystemMcp() {
     assert.equal(notice.component.name, 'Notice');
     const { systemMd } = await call('get_design_system_md', {});
     const current = await readFile(new URL('../../../design/system.md', import.meta.url), 'utf8');
-    // The upstream renderer leaves one space after an empty anatomy arrow.
-    const normalized = systemMd.replace(/ → $/gm, ' →');
-    assert.equal(current === header + normalized, true, 'design/system.md is not the generated MCP output with the required header');
+    assert.equal(current === header + systemMd, true, 'design/system.md is not the generated MCP output with the required header');
     assert.equal(stderr, '');
     return { tools, componentCount: list.total, notice: notice.component };
   } finally {

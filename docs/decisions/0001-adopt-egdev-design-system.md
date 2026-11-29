@@ -23,7 +23,7 @@ The packages below are pinned to the tarballs from design-system commit `96635dd
 1. Use `@egdev/ui` for shared UI and `@egdev/tokens` for visual values; do not add local tokens or components that duplicate the design system. Look up components through `@egdev/mcp` before writing JSX.
 2. Request missing tokens, components or variants as issues in [egdev-design-system](https://github.com/egdev6/egdev-design-system/issues), rather than silently maintaining a parallel implementation. A temporary workaround must have an `egdev-design-system#N` comment in code and an issue-linked guard allowlist entry, with a removal condition.
 3. Do not override `.eg-*` classes outside `apps/hub/src/theme/`. Existing exceptions are migration debt, not permission for new overrides.
-4. `design/system.md` is generated from `@egdev/system`, not edited by hand. The sync removes the renderer's trailing space after empty anatomy arrows, without changing the content. Agents connect using the root `.mcp.json`. From the repository root, regenerate it with `node apps/hub/scripts/sync-design-system-md.mjs` after installing the hub dependencies.
+4. `design/system.md` is generated from `@egdev/system`, not edited by hand. Agents connect using the root `.mcp.json`. From the repository root, regenerate it with `node apps/hub/scripts/sync-design-system-md.mjs` after installing the hub dependencies.
 5. Pin exact versions. Each design-system bump is its own reviewed change. Use the `egdev-ds` upgrade procedure below to vendor a packed release, update the npm specifiers and lockfile, verify integrity, regenerate the reference and restart dev servers.
 6. Verify browser-dependent behavior in the real Tauri WebView2 via CDP, not only in Chrome or jsdom.
 
