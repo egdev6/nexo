@@ -15,10 +15,10 @@ This feature lets the user confirm a forced close inside Nexo so the same update
 
 ## Tasks
 
-- T1 (S4-S6) Backend: force-close phase, decision wait, `answer_force_close` command, exact-PID termination, Rust tests. Route: inline. Commit: pending (Windows check running).
-- T2 (S2, S7) Frontend: phase handling, DS `AlertDialog`, answer wiring, es/en texts, tests. Route: inline. Commit: pending.
-- T3 (S3) Initial update confirmation text warns about the close, with its tests. Route: inline. Commit: pending.
-- T4 Verification (Risk item 1: killing a process can lose unsaved user data). Route: gentle-ai-verify. Commit: n/a.
+- T1 (S4-S6) Backend: force-close phase, decision wait, `answer_force_close` command, exact-PID termination, Rust tests. Route: inline. Commit: a73ec52.
+- T2 (S2, S7) Frontend: phase handling, DS `AlertDialog`, answer wiring, es/en texts, tests. Route: inline. Commit: d7d3acf.
+- T3 (S3) Initial update confirmation text warns about the close, with its tests. Route: inline. Commit: d7d3acf.
+- T4 Verification (Risk item 1: killing a process can lose unsaved user data). Route: gentle-ai-verify. Commit: the fix commit that adds L8 (after a73ec52).
 
 ## Log
 
@@ -31,3 +31,5 @@ This feature lets the user confirm a forced close inside Nexo so the same update
   - Decline → the pending `update_app` resolves `{ status: 'appStillRunning' }`. Cancel (`cancel_install`) while waiting → `{ status: 'cancelled' }`. Accepted but the exit is not confirmed → `{ status: 'appStillRunning' }`.
 - L5. T3 implemented: update.confirm body es "¿Descargar y actualizar {app}: {currentVersion} → {version} desde {host}? Se cerrará {app} para instalar." / en "Download and update {app}: {currentVersion} → {version} from {host}? {app} will be closed to install it."
 - L6. T2 implemented by gentle-ai-worker: one `ForceCloseDialog` in FlyoutPanel (`catalog/install/force-close-dialog.tsx`), `answerForceClose` in `use-installs.ts`, and es/en `install.forceClose.*` plus `install.phase.awaitingForceClose`; frontend 610/610 passing. First Windows run (before the T3 text edits): clippy passed, 336 tests passed.
+- L7. Final Windows run: clippy --workspace --all-targets -D warnings passed, cargo test --workspace passed (336 lib tests), cargo fmt --check passed.
+- L8. T4 gentle-ai-verify: S1-S7 met, no blockers. Advisory fixed: an undelivered force-close answer now cancels the waiting update (use-installs.ts), with tests; three of the verifier's probes added as Rust regression tests. Frontend 612/612, Rust lib 328/328 (Linux).

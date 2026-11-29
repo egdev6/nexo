@@ -176,8 +176,9 @@ export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?:
     // Accepting resumes closing; the backend repeats that phase before installing.
     if (accept) claim.phase = 'closing';
     put(id, { ...current, forceCloseAnswered: true, progress: { ...current.progress, phase: claim.phase } });
-    // update_app owns the outcome, even if the answer could not be delivered or was no longer needed.
-    void sendForceCloseAnswer(id, accept).catch(() => {});
+    // update_app owns the outcome. An undelivered answer would leave native waiting, so cancel it;
+    // nothing is terminated without a delivered acceptance.
+    void sendForceCloseAnswer(id, accept).catch(() => cancel(id));
   }
 
   function cancel(id: string) {

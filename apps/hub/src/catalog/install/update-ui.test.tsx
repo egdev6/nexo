@@ -476,6 +476,26 @@ it.each(['notWaiting', 'rejected'] as const)('still uses the native update outco
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it('cancels the waiting update when the force-close answer cannot be delivered', async () => {
+  native.answerForceClose.mockRejectedValueOnce(new Error('answer was not delivered'));
+  await startClosingUpdate();
+  emitProgress('awaitingForceClose');
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Forzar cierre e instalar' }));
+  });
+  await waitFor(() => expect(native.cancel).toHaveBeenCalledExactlyOnceWith('antena'));
+});
+
+it('keeps a delivered force-close answer without cancelling the update', async () => {
+  await startClosingUpdate();
+  emitProgress('awaitingForceClose');
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Forzar cierre e instalar' }));
+  });
+  expect(native.answerForceClose).toHaveBeenCalledExactlyOnceWith('antena', true);
+  expect(native.cancel).not.toHaveBeenCalled();
+});
+
 it('honors an operation cancellation racing the transition to force-close confirmation', async () => {
   const { run, refresh } = await startClosingUpdate();
   const cancel = screen.getByRole('button', { name: 'Cancelar Antena' });

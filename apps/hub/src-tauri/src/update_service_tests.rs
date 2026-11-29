@@ -818,3 +818,136 @@ async fn force_close_answers_need_a_pending_question() {
             .any(|event| event.starts_with("force_close"))
     );
 }
+
+async fn wait_for_phase(progress: &Arc<ProgressEvents>, phase: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !progress
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| serde_json::to_value(event).unwrap()["phase"] == phase)
+    {
+        assert!(std::time::Instant::now() < deadline, "no phase {phase}");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+fn spawn_update(
+    service: &Arc<InstallService<Feed, NoNetwork, Workspace, Approval, Launcher, Detector>>,
+    state: &Arc<State>,
+    progress: &Arc<ProgressEvents>,
+) -> tokio::task::JoinHandle<InstallResult> {
+    let (service, progress, state) = (service.clone(), progress.clone(), state.clone());
+    tokio::spawn(async move {
+        service
+            .update_app_with_progress("minimal", "es", progress, Arc::new(Closer(state)))
+            .await
+    })
+}
+
+#[tokio::test]
+async fn an_early_answer_never_preauthorizes_a_kill() {
+    let state = State::new();
+    *state.close.lock().unwrap() = CloseOutcome::StillRunning;
+    state.hold_close.store(true, Ordering::SeqCst);
+    let service = Arc::new(service(&state));
+    let progress = Arc::new(ProgressEvents::default());
+    let updating = spawn_update(&service, &state, &progress);
+    state.until("close:minimal:/installed/Minimal.exe").await;
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    state.close_gate.add_permits(1);
+    wait_for_phase(&progress, "awaitingForceClose").await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !state
+            .events()
+            .iter()
+            .any(|event| event.starts_with("force_close"))
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", false),
+        ForceCloseAnswer::Answered
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert_eq!(
+        serde_json::to_value(updating.await.unwrap()).unwrap(),
+        json!({"status":"appStillRunning"})
+    );
+    let events = state.events();
+    assert!(!events.iter().any(|event| event.starts_with("force_close")));
+    assert!(!events.contains(&"launch".into()));
+    assert_eq!(events.last().unwrap(), "cleanup");
+    assert_eq!(state.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn each_force_close_question_takes_one_answer_for_its_own_app() {
+    let state = State::new();
+    *state.close.lock().unwrap() = CloseOutcome::StillRunning;
+    let service = Arc::new(service(&state));
+    let progress = Arc::new(ProgressEvents::default());
+    let updating = spawn_update(&service, &state, &progress);
+    wait_for_phase(&progress, "awaitingForceClose").await;
+    assert_eq!(
+        service.answer_force_close("other", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::Answered
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert_eq!(
+        serde_json::to_value(updating.await.unwrap()).unwrap(),
+        json!({"status":"updated","version":"1.0.0"})
+    );
+    let kills = state
+        .events()
+        .iter()
+        .filter(|event| event.starts_with("force_close"))
+        .count();
+    assert_eq!(kills, 1);
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+}
+
+#[tokio::test]
+async fn a_late_accept_after_cancel_kills_nothing() {
+    let state = State::new();
+    *state.close.lock().unwrap() = CloseOutcome::StillRunning;
+    let service = Arc::new(service(&state));
+    let progress = Arc::new(ProgressEvents::default());
+    let updating = spawn_update(&service, &state, &progress);
+    wait_for_phase(&progress, "awaitingForceClose").await;
+    assert_eq!(
+        service.cancel_install("minimal").await,
+        CancelResult::Cancelled
+    );
+    assert_eq!(
+        service.answer_force_close("minimal", true),
+        ForceCloseAnswer::NotWaiting
+    );
+    assert_eq!(
+        serde_json::to_value(updating.await.unwrap()).unwrap(),
+        json!({"status":"cancelled"})
+    );
+    assert!(
+        !state
+            .events()
+            .iter()
+            .any(|event| event.starts_with("force_close"))
+    );
+    assert_eq!(state.events().last().unwrap(), "cleanup");
+}
