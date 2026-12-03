@@ -1,7 +1,7 @@
 .quick-actions {
   --qa-scale: 1;
   --qa-radius: min(calc(var(--space-24) + var(--space-12)), calc(22vmin / var(--qa-scale)));
-  --qa-tile-size: var(--space-20);
+  --qa-tile-size: var(--space-12); /* lg IconButton: 38.4px before widget scaling. */
   --qa-panel-offset: calc(var(--qa-radius) + var(--qa-tile-size) / 2 + var(--space-4));
   position: fixed;
   /* Native scales the viewport; use unscaled layout dimensions before scaling the art. */
@@ -46,13 +46,21 @@
   display: grid;
   place-items: center;
   border-radius: var(--radius-full);
-  background: var(--gradient-glass-card), var(--color-surface-overlay);
-  backdrop-filter: blur(var(--qa-blur)) saturate(150%);
+  background: var(--color-surface-2);
 }
 
-@supports (background: color-mix(in srgb, transparent, transparent)) {
-  /* Tint the desktop visual without relying on CSS to blur outside this webview. */
-  .quick-actions-core { background: var(--gradient-glass-card), color-mix(in srgb, var(--color-surface-2) var(--qa-opacity), transparent); }
+.quick-actions-panel[data-backdrop] {
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-2);
+  box-shadow: var(--shadow-edge-strong), var(--shadow-elev-3);
+}
+
+/* The Windows visual blurs the desktop. WebView2 paints only the saved tint. */
+@media not (prefers-reduced-transparency: reduce) {
+  .quick-actions-core[data-backdrop="native"],
+  .quick-actions-panel[data-backdrop="native"] {
+    background: color-mix(in srgb, var(--color-surface-2) var(--qa-opacity), transparent);
+  }
 }
 
 .quick-actions-core img {
@@ -94,23 +102,20 @@
   translate: -50% -50%;
   display: grid;
   place-items: center;
-  inline-size: var(--qa-tile-size);
-  block-size: var(--qa-tile-size);
-  aspect-ratio: 1;
-  padding: var(--space-1);
-  border: var(--border-width) solid var(--color-border-hairline-strong);
-  border-radius: var(--radius-xl);
-  background: var(--gradient-glass-card), var(--color-surface-overlay);
-  backdrop-filter: blur(var(--blur-glass));
-  box-shadow: var(--shadow-edge-strong), var(--shadow-elev-2);
-  transition: scale var(--duration-fast) var(--ease-out), border-color var(--duration-fast), box-shadow var(--duration-fast);
+  border-radius: var(--radius-md);
+  transition: box-shadow var(--duration-fast);
 }
 
 .quick-actions-tile[data-selected] {
   z-index: 1;
-  scale: 1.08;
-  border-color: var(--hub-accent);
-  box-shadow: var(--shadow-glow-active), var(--shadow-elev-2);
+  box-shadow: 0 0 0 var(--border-width) var(--hub-accent);
+}
+
+.quick-actions-monogram {
+  fill: currentColor;
+  font-family: var(--font-display);
+  font-size: var(--text-label-default);
+  font-weight: var(--text-label-default--font-weight);
 }
 
 .quick-actions-wheel:focus-visible .quick-actions-tile[data-selected],
@@ -166,9 +171,4 @@
   .quick-actions[data-motion] { animation: none; }
   .quick-actions-beam,
   .quick-actions-tile { transition: none; }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .quick-actions-tile,
-  .quick-actions-core { background: var(--color-surface-2); backdrop-filter: none; }
 }

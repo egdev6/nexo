@@ -10,26 +10,60 @@ pub(crate) struct Clip {
     pub y: u32,
     pub content_width: u32,
     pub content_height: u32,
+    pub panel: Option<RoundedRect>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct RoundedRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub radius: f32,
+}
+
+impl RoundedRect {
+    fn fits(self, (width, height): (u32, u32)) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= height)
+            && (0.0..=self.width.min(self.height) as f32 * 0.5).contains(&self.radius)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Geometry {
+    pub size: (u32, u32),
+    pub primary: RoundedRect,
+    pub panel: Option<RoundedRect>,
 }
 
 impl Clip {
+    fn primary(&self, radius: f32) -> RoundedRect {
+        RoundedRect {
+            x: self.x,
+            y: self.y,
+            width: self.content_width,
+            height: self.content_height,
+            radius,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         const MAX: u32 = 1_000_000;
-        if self.width == 0
-            || self.height == 0
-            || self.width > MAX
+        let size = (self.width, self.height);
+        if self.width > MAX
             || self.height > MAX
             || self.y == 0
-            || self.content_width == 0
-            || self.content_height == 0
-            || self
-                .x
-                .checked_add(self.content_width)
-                .is_none_or(|right| right > self.width)
-            || self
-                .y
-                .checked_add(self.content_height)
-                .is_none_or(|bottom| bottom > self.height)
+            || !self.primary(0.0).fits(size)
+            || self.panel.is_some_and(|panel| !panel.fits(size))
         {
             return Err("Invalid content backdrop geometry".into());
         }
@@ -45,7 +79,7 @@ pub(crate) enum GeometryMatch {
 }
 
 pub(crate) fn geometry_match(
-    clip: &Clip,
+    size: (u32, u32),
     client: (u32, u32),
     outer: (u32, u32),
     visible: bool,
@@ -54,7 +88,7 @@ pub(crate) fn geometry_match(
         return GeometryMatch::UnexpectedFrame;
     }
     let actual = if visible { client } else { outer };
-    if (clip.width, clip.height) == actual {
+    if size == actual {
         GeometryMatch::Current
     } else {
         GeometryMatch::Stale
@@ -76,15 +110,21 @@ impl Target {
         }
     }
 
-    pub(crate) fn radius(self, clip: &Clip) -> Result<f32, String> {
+    pub(crate) fn geometry(self, clip: &Clip) -> Result<Geometry, String> {
         clip.validate()?;
-        match self {
-            Self::Main => Ok(0.0),
+        let radius = match self {
+            Self::Main if clip.panel.is_none() => 0.0,
+            Self::Main => return Err("Invalid content backdrop geometry".into()),
             Self::QuickActions if clip.content_width == clip.content_height => {
-                Ok(clip.content_width as f32 * 0.5)
+                clip.content_width as f32 * 0.5
             }
-            Self::QuickActions => Err("Invalid circular backdrop geometry".into()),
-        }
+            Self::QuickActions => return Err("Invalid circular backdrop geometry".into()),
+        };
+        Ok(Geometry {
+            size: (clip.width, clip.height),
+            primary: clip.primary(radius),
+            panel: clip.panel,
+        })
     }
 }
 
@@ -118,6 +158,7 @@ mod tests {
             y: 175,
             content_width: 600,
             content_height: 825,
+            panel: None,
         }
     }
 
@@ -169,25 +210,25 @@ mod tests {
 
     #[test]
     fn hidden_provisional_client_is_allowed_but_shown_frames_and_stale_sizes_are_not() {
-        let shape = clip();
+        let size = (600, 1000);
         assert_eq!(
-            geometry_match(&shape, (580, 950), (600, 1000), false),
+            geometry_match(size, (580, 950), size, false),
             GeometryMatch::Current
         );
         assert_eq!(
-            geometry_match(&shape, (600, 1000), (600, 1000), true),
+            geometry_match(size, size, size, true),
             GeometryMatch::Current
         );
         assert_eq!(
-            geometry_match(&shape, (601, 1000), (601, 1000), true),
+            geometry_match(size, (601, 1000), (601, 1000), true),
             GeometryMatch::Stale
         );
         assert_eq!(
-            geometry_match(&shape, (580, 950), (600, 1000), true),
+            geometry_match(size, (580, 950), size, true),
             GeometryMatch::UnexpectedFrame
         );
         assert_eq!(
-            geometry_match(&shape, (580, 950), (601, 1000), false),
+            geometry_match(size, (580, 950), (601, 1000), false),
             GeometryMatch::Stale
         );
     }
@@ -212,17 +253,92 @@ mod tests {
             content_height: 101,
             ..clip()
         };
-        assert_eq!(Target::QuickActions.radius(&circle), Ok(50.5));
-        assert_eq!(Target::Main.radius(&circle), Ok(0.0));
-        assert_eq!(Target::Main.radius(&clip()), Ok(0.0));
+        let widget = Target::QuickActions.geometry(&circle).unwrap();
+        assert_eq!(widget.primary.radius, 50.5);
+        assert_eq!(widget.panel, None);
+        assert_eq!(Target::Main.geometry(&circle).unwrap().primary.radius, 0.0);
         assert_eq!(
-            Target::QuickActions.radius(&clip()),
+            Target::Main.geometry(&clip()),
+            Ok(Geometry {
+                size: (600, 1000),
+                primary: RoundedRect {
+                    x: 0,
+                    y: 175,
+                    width: 600,
+                    height: 825,
+                    radius: 0.0,
+                },
+                panel: None,
+            })
+        );
+        assert_eq!(
+            Target::QuickActions.geometry(&clip()),
             Err("Invalid circular backdrop geometry".into())
         );
         assert_eq!(
-            Target::QuickActions.radius(&Clip { x: 501, ..circle }),
+            Target::QuickActions.geometry(&Clip { x: 501, ..circle }),
             Err("Invalid content backdrop geometry".into())
         );
+    }
+
+    fn widget_clip(panel: serde_json::Value) -> Clip {
+        serde_json::from_value(serde_json::json!({
+            "width": 760, "height": 520,
+            "x": 336, "y": 216, "contentWidth": 88, "contentHeight": 88,
+            "panel": panel
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_widget_can_use_the_circle_and_rounded_panel_payload() {
+        let clip = widget_clip(serde_json::json!({
+            "x": 500, "y": 180, "width": 200, "height": 160, "radius": 17.6
+        }));
+        assert_eq!(
+            Target::QuickActions.geometry(&clip),
+            Ok(Geometry {
+                size: (760, 520),
+                primary: RoundedRect {
+                    x: 336,
+                    y: 216,
+                    width: 88,
+                    height: 88,
+                    radius: 44.0,
+                },
+                panel: Some(RoundedRect {
+                    x: 500,
+                    y: 180,
+                    width: 200,
+                    height: 160,
+                    radius: 17.6,
+                }),
+            })
+        );
+        assert_eq!(
+            Target::Main.geometry(&clip),
+            Err("Invalid content backdrop geometry".into())
+        );
+        assert_eq!(
+            crate::quick_actions::authorize_invoke("other", "set_surface_clip"),
+            Err("Ventana no autorizada")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_panel_bounds_and_corner_radii() {
+        for panel in [
+            serde_json::json!({"x": 500, "y": 180, "width": 261, "height": 160, "radius": 17.6}),
+            serde_json::json!({"x": u32::MAX, "y": 180, "width": 1, "height": 160, "radius": 0.0}),
+            serde_json::json!({"x": 500, "y": 0, "width": 200, "height": 0, "radius": 0.0}),
+            serde_json::json!({"x": 500, "y": 0, "width": 200, "height": 160, "radius": -1.0}),
+            serde_json::json!({"x": 500, "y": 0, "width": 200, "height": 160, "radius": 81.0}),
+        ] {
+            assert_eq!(
+                Target::QuickActions.geometry(&widget_clip(panel)),
+                Err("Invalid content backdrop geometry".into())
+            );
+        }
     }
 
     #[test]

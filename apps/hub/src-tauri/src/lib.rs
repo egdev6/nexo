@@ -192,13 +192,11 @@ async fn set_surface_clip(
     blur: u8,
     opacity: u8,
     generation: u64,
-) -> Result<(), String> {
+) -> Result<Option<bool>, String> {
     use window_clip::Target;
 
     let layer = Target::from_label(window.label()).ok_or("Ventana no autorizada")?;
-    if let Some(clip) = &clip {
-        layer.radius(clip)?;
-    }
+    let geometry = clip.as_ref().map(|clip| layer.geometry(clip)).transpose()?;
     window_clip::physical_sigma(blur, opacity, 1.0)?;
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let target = window.clone();
@@ -221,14 +219,18 @@ async fn set_surface_clip(
                 }
             };
             let result = if !allowed {
-                Ok(())
-            } else if let Some(clip) = clip {
-                windows_backdrop::apply(&target, clip, blur, opacity)
+                Ok(false)
+            } else if let Some(geometry) = geometry {
+                windows_backdrop::apply(&target, geometry, blur, opacity)
             } else {
                 windows_backdrop::hide(layer);
-                Ok(())
+                Ok(false)
             };
-            let _ = tx.try_send(result);
+            // The widget needs an acknowledgement to replace its opaque fill.
+            // Keep the main flyout's existing unit response.
+            let _ = tx.try_send(
+                result.map(|ready| matches!(layer, Target::QuickActions).then_some(ready)),
+            );
         })
         .map_err(|error| error.to_string())?;
     rx.recv()

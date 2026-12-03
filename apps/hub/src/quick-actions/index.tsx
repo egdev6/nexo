@@ -90,7 +90,7 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
   const { name, connection, actions: items } = app;
   const open = t(language, 'quickActions.open', { app: name });
   return (
-    <Panel tone="overlay">
+    <Panel tone="inherit">
       <PanelHeader>
         <Cluster alignItems="center" gap={2}>
           <AppIcon size="md" monogram={monogram(app)} />
@@ -197,14 +197,15 @@ export function QuickActions() {
   const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings, finishMotion } = useQuickActions();
   const { opening, highlight, phase, motion, apps, launches, catalog } = view;
   const core = useRef<HTMLDivElement>(null);
-  useCoreBackdrop(stage, core, motion === 'open' ? opening : null);
+  const panel = useRef<HTMLDivElement>(null);
+  const backdrop = useCoreBackdrop(stage, core, panel, motion === 'open' ? opening : null, app?.id);
   const hasApp = !!app;
   useLayoutEffect(() => {
     if (opening) (hasApp ? wheel.current : stage.current)?.focus({ preventScroll: true });
   }, [opening, hasApp, stage, wheel]);
 
   if (!opening) return null;
-  const { language, side, accent, scale, blur, opacity, generation } = opening;
+  const { language, side, accent, scale, opacity, generation } = opening;
   const selected = app ? apps.indexOf(app) : -1;
   const highlighted = highlight?.index;
   const launchPhase = app && launches.get(app.id)?.phase;
@@ -213,7 +214,7 @@ export function QuickActions() {
   const emptyTitle = t(language, 'quickActions.emptyConfig');
   const settings = t(language, 'quickActions.settings');
   const announcement = activeItem?.label ?? (app ? `${app.name}, ${status(language, app, launchPhase)}` : empty ? emptyTitle : '');
-  const style = { ...accentVariables(accent), '--qa-scale': scale / 100, '--qa-opacity': `${opacity}%`, '--qa-blur': `${blur}px` } as CSSProperties;
+  const style = { ...accentVariables(accent), '--qa-scale': scale / 100, '--qa-opacity': `${opacity}%` } as CSSProperties;
 
   return (
     <div
@@ -232,7 +233,7 @@ export function QuickActions() {
       }}
     >
       <div className="quick-actions-track" aria-hidden="true" />
-      <div className="quick-actions-core" ref={core}>
+      <div className="quick-actions-core" ref={core} data-backdrop={backdrop.core ? 'native' : 'opaque'}>
         <img src={nexoLogo} alt="Nexo" />
         {app && (
           <svg className="quick-actions-beam" style={angleStyle(angleOf(selected, apps.length))} viewBox="0 0 100 100" aria-hidden="true">
@@ -276,16 +277,23 @@ export function QuickActions() {
                 data-selected={current || undefined}
                 style={angleStyle(angleOf(index, apps.length))}
               >
-                <Button
-                  className="quick-actions-control"
+                <IconButton
                   id={tileId(index)}
                   type="button"
-                  size="sm"
-                  variant="neutral"
+                  size="lg"
+                  variant="secondary"
                   role="menuitem"
                   tabIndex={-1}
+                  label={label}
                   aria-label={label}
                   title={label}
+                  icon={
+                    <svg className="quick-actions-monogram" viewBox="0 0 16 16" aria-hidden="true">
+                      <text x="8" y="8" textAnchor="middle" dominantBaseline="central">
+                        {monogram(entry)}
+                      </text>
+                    </svg>
+                  }
                   aria-current={current || undefined}
                   aria-haspopup={hasActions ? 'menu' : undefined}
                   aria-expanded={hasActions ? current : undefined}
@@ -295,9 +303,7 @@ export function QuickActions() {
                     wheel.current?.focus({ preventScroll: true });
                     if (!entry.connection) launch(entry);
                   }}
-                >
-                  <AppIcon size="sm" monogram={monogram(entry)} />
-                </Button>
+                />
                 <span className="quick-actions-dot">
                   <AppStatus app={entry} launchPhase={entryLaunchPhase} />
                 </span>
@@ -306,7 +312,7 @@ export function QuickActions() {
           })}
         </div>
       )}
-      <div className="quick-actions-panel" data-side={side}>
+      <div className="quick-actions-panel" ref={panel} data-side={side} data-backdrop={hasApp ? (backdrop.panel ? 'native' : 'opaque') : undefined}>
         {app ? (
           <AppActions
             app={app}

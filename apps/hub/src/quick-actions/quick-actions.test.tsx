@@ -89,6 +89,7 @@ let available: QuickActionsApp[] | undefined;
 let generation: number;
 let reducedMotion: boolean;
 let nativeBackdrop: boolean;
+let backdropApplied: boolean;
 
 beforeEach(() => {
   vi.resetModules();
@@ -96,6 +97,7 @@ beforeEach(() => {
   generation = 0;
   reducedMotion = true;
   nativeBackdrop = false;
+  backdropApplied = true;
   vi.stubGlobal('matchMedia', (media: string) => ({
     media,
     matches: media === '(prefers-reduced-motion: reduce)' && reducedMotion,
@@ -106,6 +108,7 @@ beforeEach(() => {
   native.invoke.mockImplementation(async (command: string, args?: { generation: number }) => {
     if (command === 'quick_actions_apps') return available ?? apps.map(include);
     if (command === 'backdrop_available') return nativeBackdrop;
+    if (command === 'set_surface_clip') return backdropApplied;
     if (command === 'request_close_quick_actions' || command === 'open_quick_actions_settings') {
       sessions.get('quick-actions-closing')?.({ payload: { generation: args?.generation ?? generation } });
     }
@@ -244,6 +247,22 @@ it('boots the widget for the quick-actions label and shows registry apps, status
   expect(invocations()).toEqual([['quick_actions_apps']]);
 });
 
+it('uses named icon controls with decorative SVG monograms for app tiles at the minimum scale', async () => {
+  await widget({ scale: 75 });
+  const tile = within(wheel()).getByRole('menuitem', { name: 'Antena, Conectada' });
+  expect(tile.tagName).toBe('BUTTON');
+  expect(tile.getAttribute('aria-label')).toBe('Antena, Conectada');
+  expect(tile.querySelector('svg[aria-hidden="true"] text')?.textContent).toBe('A');
+  expect(tile.parentElement?.hasAttribute('data-selected')).toBe(true);
+  press('ArrowRight');
+  const next = within(wheel()).getByRole('menuitem', { name: 'Recado, Conectada' });
+  expect(next.querySelector('svg[aria-hidden="true"] text')?.textContent).toBe('R');
+  expect(next.parentElement?.hasAttribute('data-selected')).toBe(true);
+  expect(tile.parentElement?.hasAttribute('data-selected')).toBe(false);
+  expect(wheel().getAttribute('aria-activedescendant')).toBe(next.id);
+  expect(commands()).toEqual([]);
+});
+
 it('draws the accent beam and both bordered guide circles', async () => {
   await widget();
   expect(document.querySelector('.quick-actions-track')?.getAttribute('aria-hidden')).toBe('true');
@@ -319,41 +338,68 @@ it('clears a timed-out close even if the exit animation never completes', async 
   expect(scene().dataset.motion).toBe('entering');
 });
 
-it('sends a centered physical circle clip with saved glass settings on open, scale and resize', async () => {
+function mockBackdropRects() {
+  return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const scale = Number(this.closest<HTMLElement>('.quick-actions')?.style.getPropertyValue('--qa-scale') || 1);
+    if (this.matches('.quick-actions-core')) return new DOMRect(336 * scale, 216 * scale, 88 * scale, 88 * scale);
+    if (this.matches('.quick-actions-panel')) {
+      const height = this.querySelector('h2')?.textContent === 'Recado' ? 120 : 160;
+      this.style.borderTopLeftRadius = '16px';
+      return new DOMRect((this.dataset.side === 'left' ? 60 : 500) * scale, ((520 - height) / 2) * scale, 200 * scale, height * scale);
+    }
+    return new DOMRect(0, 0, 760 * scale, 520 * scale);
+  });
+}
+
+function backdropModes() {
+  return ['.quick-actions-core', '.quick-actions-panel'].map((selector) => scene().querySelector<HTMLElement>(selector)?.dataset.backdrop);
+}
+
+it('clips desktop blur to the circle and rounded panel as selection, side, widget scale and DPI change', async () => {
   nativeBackdrop = true;
   vi.stubGlobal('devicePixelRatio', 1.25);
-  let width = 760;
-  let height = 520;
-  let diameter = 88;
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    return this.matches('.quick-actions-core')
-      ? new DOMRect((width - diameter) / 2, (height - diameter) / 2, diameter, diameter)
-      : new DOMRect(0, 0, width, height);
-  });
+  vi.spyOn(window.screen, 'availWidth', 'get').mockReturnValue(1920);
+  vi.stubGlobal('screenX', 8);
+  mockBackdropRects();
   const clips = () => commands().filter(([command]) => command === 'set_surface_clip');
-  const request = (width: number, height: number, x: number, y: number, size: number) => [
+  const request = (width: number, height: number, x: number, y: number, size: number, panel: object) => [
     'set_surface_clip',
-    { clip: { width, height, x, y, contentWidth: size, contentHeight: size }, opacity: 63, blur: 17, generation },
+    { clip: { width, height, x, y, contentWidth: size, contentHeight: size, panel }, opacity: 63, blur: 17, generation },
   ];
   await widget({ opacity: 63, blur: 17 });
-  expect(clips()).toEqual([request(950, 650, 420, 270, 110)]);
+  expect(clips().at(-1)).toEqual(request(950, 650, 420, 270, 110, { x: 625, y: 225, width: 250, height: 200, radius: 20 }));
+  expect(backdropModes()).toEqual(['native', 'native']);
   expect(scene().style.getPropertyValue('--qa-opacity')).toBe('63%');
-  expect(scene().style.getPropertyValue('--qa-blur')).toBe('17px');
-  [width, height, diameter] = [1140, 780, 132];
-  await opened({ scale: 150, opacity: 63, blur: 17 });
-  expect(clips().at(-1)).toEqual(request(1425, 975, 630, 405, 165));
+
+  await act(async () => press('ArrowRight'));
+  expect(clips().at(-1)).toEqual(request(950, 650, 420, 270, 110, { x: 625, y: 250, width: 250, height: 150, radius: 20 }));
+  expect(screen.getByRole('heading', { name: 'Recado' })).toBeTruthy();
+
+  vi.stubGlobal('screenX', 890);
+  await opened({ scale: 75, opacity: 63, blur: 17 });
+  expect(clips().at(-1)).toEqual(request(713, 488, 315, 203, 82, { x: 57, y: 169, width: 186, height: 149, radius: 15 }));
   vi.stubGlobal('devicePixelRatio', 1.5);
   await act(async () => fireEvent.resize(window));
-  expect(clips().at(-1)).toEqual(request(1710, 1170, 756, 486, 198));
-  expect(clips()).toHaveLength(3);
+  expect(clips().at(-1)).toEqual(request(855, 585, 378, 243, 99, { x: 68, y: 203, width: 224, height: 179, radius: 18 }));
+  expect(backdropModes()).toEqual(['native', 'native']);
 });
 
-it('keeps the translucent center without submitting native geometry when backdrop support is unavailable', async () => {
+it('paints opaque fallback surfaces without submitting clips on an unsupported platform', async () => {
   await widget({ opacity: 63, blur: 17 });
   expect(native.invoke).toHaveBeenCalledWith('backdrop_available');
-  expect(scene().style.getPropertyValue('--qa-opacity')).toBe('63%');
-  expect(scene().style.getPropertyValue('--qa-blur')).toBe('17px');
+  expect(backdropModes()).toEqual(['opaque', 'opaque']);
   expect(commands()).toEqual([]);
+});
+
+it('restores opaque fallback surfaces when the native clip can no longer be applied', async () => {
+  nativeBackdrop = true;
+  mockBackdropRects();
+  await widget();
+  expect(backdropModes()).toEqual(['native', 'native']);
+  backdropApplied = false;
+  await act(async () => fireEvent.resize(window));
+  expect(backdropModes()).toEqual(['opaque', 'opaque']);
+  expect(screen.getByRole('heading', { name: 'Antena' })).toBeTruthy();
 });
 
 it('orders included, enabled apps by settings and runs only live actions not disabled in settings', async () => {
