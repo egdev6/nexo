@@ -29,6 +29,13 @@
       "tradeoff": "Ajustes y estados del widget se ven juntos; el detalle por app queda bajo demanda.",
       "width": 1440,
       "height": 900
+    },
+    {
+      "file": "05-animacion.html",
+      "title": "Animación de entrada y salida",
+      "tradeoff": "Banco de pruebas para afinar la animación con los valores actuales del hub; no es una dirección nueva.",
+      "width": 1440,
+      "height": 900
     }
   ]
 }
