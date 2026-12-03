@@ -459,20 +459,24 @@ pub(crate) async fn local_app_pick_icon(
     .map_err(|_| "nexo.local.refused".to_string())?
 }
 
+pub(crate) fn saved_local_icon(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let fs = SystemIconFs::new(app)?;
+    crate::config::with_locked_store(app, window, |store| Ok(icons::icon_data(store, &fs, id)))
+}
+
 #[tauri::command]
 pub(crate) async fn local_app_icon(
     app: AppHandle,
     window: WebviewWindow,
     id: String,
 ) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let fs = SystemIconFs::new(&app)?;
-        crate::config::with_locked_store(&app, &window, |store| {
-            Ok(icons::icon_data(store, &fs, &id))
-        })
-    })
-    .await
-    .map_err(|_| "nexo.local.refused".to_string())?
+    tauri::async_runtime::spawn_blocking(move || saved_local_icon(&app, &window, &id))
+        .await
+        .map_err(|_| "nexo.local.refused".to_string())?
 }
 
 #[tauri::command]

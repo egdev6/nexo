@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Language, QuickActionsApp, QuickActionsAppSetting, QuickActionsMode } from '../model';
 import type { RegistryApp, RegistrySnapshot } from '../shell/registry';
+import { mockImageLoading } from '../test-helpers/image-loading';
 
 const native = vi.hoisted(() => ({
   roots: [] as Root[],
@@ -81,6 +82,9 @@ const include = ({ app, menu, responsive }: RegistryApp): QuickActionsApp => ({
   launchable: false,
   actions: menu.map(({ id, label }) => ({ id, label })),
 });
+const catalogIcon = 'https://egdev6.github.io/nexo-catalog/icons/antena.png';
+const pngIcon = 'data:image/png;base64,iVBORw0KGgo=';
+const icoIcon = 'data:image/x-icon;base64,AAABAA==';
 const setting = (id: string, disabledActions: string[] = [], enabled = true): QuickActionsAppSetting => ({ id, enabled, disabledActions });
 const sessions = new Map<string, (event: { payload: unknown }) => void>();
 let publish: ((snapshot: RegistrySnapshot) => void) | undefined;
@@ -257,6 +261,7 @@ it('uses named icon controls with decorative SVG monograms for app tiles at the 
   expect(tile.tagName).toBe('BUTTON');
   expect(tile.getAttribute('aria-label')).toBe('Antena, Conectada');
   expect(tile.querySelector('svg[aria-hidden="true"] text')?.textContent).toBe('A');
+  expect(tile.querySelector('image')).toBeNull();
   expect(tile.parentElement?.hasAttribute('data-selected')).toBe(true);
   press('ArrowRight');
   const next = within(wheel()).getByRole('menuitem', { name: 'Recado, Conectada' });
@@ -264,6 +269,61 @@ it('uses named icon controls with decorative SVG monograms for app tiles at the 
   expect(next.parentElement?.hasAttribute('data-selected')).toBe(true);
   expect(tile.parentElement?.hasAttribute('data-selected')).toBe(false);
   expect(wheel().getAttribute('aria-activedescendant')).toBe(next.id);
+  expect(commands()).toEqual([]);
+});
+
+it.each([
+  ['catalog', catalogIcon],
+  ['local', pngIcon],
+  ['local', icoIcon],
+] as const)('uses the %s icon in the decorative tile and selected header (%s)', async (source, iconUrl) => {
+  mockImageLoading();
+  const app = { ...include(antena), source, iconUrl };
+  available = [app];
+  await widget();
+  const tile = within(wheel()).getByRole('menuitem', { name: 'Antena, Conectada', current: true });
+  const icon = tile.querySelector('svg[aria-hidden="true"]');
+  expect(icon?.querySelector('image')?.getAttribute('href')).toBe(iconUrl);
+  expect(icon?.querySelector('text')).toBeNull();
+  await waitFor(() => {
+    const headerImage = scene().querySelector('.quick-actions-panel img');
+    expect(headerImage?.getAttribute('src')).toBe(iconUrl);
+    expect(headerImage?.getAttribute('alt')).toBe('');
+  });
+  expect(commands()).toEqual([]);
+});
+
+it.each(['data:image/svg+xml;base64,PHN2Zy8+', 'data:image/png;base64,not+base64!'])(
+  'uses the monogram instead of an invalid local icon (%s)',
+  async (iconUrl) => {
+    mockImageLoading();
+    const invalid = { ...include(antena), source: 'local' as const, iconUrl };
+    const valid = { ...include(recado), source: 'local' as const, iconUrl: pngIcon };
+    available = [invalid, valid];
+    await widget();
+    const tile = within(wheel()).getByRole('menuitem', { name: 'Antena, Conectada' });
+    expect(tile.querySelector('image')).toBeNull();
+    expect(tile.querySelector('svg[aria-hidden="true"] text')?.textContent).toBe('A');
+    expect(scene().querySelector('.quick-actions-panel img')).toBeNull();
+    const otherTile = within(wheel()).getByRole('menuitem', { name: 'Recado, Conectada' });
+    expect(otherTile.querySelector('image')?.getAttribute('href')).toBe(pngIcon);
+    expect(commands()).toEqual([]);
+  },
+);
+
+it('restores the SVG monogram when the tile image fails to load', async () => {
+  mockImageLoading(new Set([catalogIcon]));
+  const app = { ...include(antena), source: 'catalog' as const, iconUrl: catalogIcon };
+  available = [app];
+  await widget();
+  const tile = within(wheel()).getByRole('menuitem', { name: 'Antena, Conectada', current: true });
+  const image = tile.querySelector('image');
+  expect(image?.getAttribute('href')).toBe(catalogIcon);
+  if (!image) throw new Error('Missing app image');
+  fireEvent.error(image);
+  expect(tile.querySelector('image')).toBeNull();
+  expect(tile.querySelector('svg[aria-hidden="true"] text')?.textContent).toBe('A');
+  expect(scene().querySelector('.quick-actions-panel img')).toBeNull();
   expect(commands()).toEqual([]);
 });
 

@@ -207,6 +207,7 @@ pub(crate) fn quick_actions_catalog(
             id: app.id,
             name: app.name,
             launchable: observed.can_open,
+            icon_url: app.icon_url,
         })
         .collect()
 }

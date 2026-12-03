@@ -19,6 +19,7 @@ interface Opened {
 export interface WidgetApp {
   id: string;
   name: string;
+  iconUrl?: string;
   connection: RegistryApp | undefined;
   actions: RegistryItem[];
 }
@@ -64,6 +65,15 @@ const selectedApp = (state: WidgetState) => state.apps.find(({ id }) => id === s
 const isClosing = (state: WidgetState) => state.closeRequested || state.motion === 'closing';
 const inputLocked = (state: WidgetState) => isClosing(state) || state.phase === 'pending';
 
+function appIconUrl({ source, iconUrl }: QuickActionsApp) {
+  if (typeof iconUrl !== 'string') return undefined;
+  if (source === 'local') {
+    // Match the native PNG/ICO data URL allowlist used by the local-app views.
+    return /^data:image\/(?:png|x-icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(iconUrl) ? iconUrl : undefined;
+  }
+  return source === 'catalog' && iconUrl.startsWith('https://') ? iconUrl : undefined;
+}
+
 function reconcileApps(state: WidgetState, registry = state.registry, catalog = state.catalog): WidgetState {
   const included = new Map(catalog?.map((app) => [app.id, app]));
   const connected = new Map(registry.apps.map((app) => [app.app.id, app]));
@@ -73,7 +83,7 @@ function reconcileApps(state: WidgetState, registry = state.registry, catalog = 
     // The catalog controls membership, but only the live registry can supply actionable menus.
     const connection = connected.get(id);
     const actions = connection?.capabilities.includes('menu') ? connection.menu.filter(({ id: itemId }) => !disabledActions.includes(itemId)) : [];
-    return [{ id, name: connection?.app.name ?? listed.name, connection, actions }];
+    return [{ id, name: connection?.app.name ?? listed.name, iconUrl: appIconUrl(listed), connection, actions }];
   });
   const previous = selectedApp(state)?.connection;
   const app = apps.find(({ id }) => id === state.appId) ?? apps[0];

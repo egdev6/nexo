@@ -18,7 +18,7 @@ import {
   Text,
   VisuallyHidden,
 } from '@egdev/ui';
-import { type CSSProperties, type KeyboardEvent, type Ref, useLayoutEffect, useRef } from 'react';
+import { type CSSProperties, type KeyboardEvent, type Ref, useLayoutEffect, useRef, useState } from 'react';
 import nexoLogo from '../../src-tauri/app-icon.svg';
 import { t } from '../i18n';
 import type { Language } from '../model';
@@ -42,6 +42,63 @@ function status(language: Language, app: WidgetApp, launchPhase?: LaunchPhase) {
 function AppStatus({ app, launchPhase }: { app: WidgetApp; launchPhase?: LaunchPhase }) {
   if (!app.connection) return <StatusDot state={launchPhase === 'opening' ? 'warning' : 'stopped'} />;
   return <StatusDot state={app.connection.responsive ? 'running' : 'warning'} />;
+}
+
+function AppTile({
+  app,
+  index,
+  angle,
+  selected,
+  language,
+  launchPhase,
+  onClick,
+}: {
+  app: WidgetApp;
+  index: number;
+  angle: number;
+  selected: boolean;
+  language: Language;
+  launchPhase?: LaunchPhase;
+  onClick: () => void;
+}) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const iconUrl = app.iconUrl === failedUrl ? undefined : app.iconUrl;
+  const hasActions = app.actions.length > 0;
+  const label = `${app.name}, ${status(language, app, launchPhase)}`;
+  return (
+    <div className="quick-actions-tile" role="presentation" data-selected={selected || undefined} style={angleStyle(angle)}>
+      <IconButton
+        id={tileId(index)}
+        type="button"
+        size="lg"
+        variant="secondary"
+        role="menuitem"
+        tabIndex={-1}
+        label={label}
+        aria-label={label}
+        title={label}
+        icon={
+          <svg className={iconUrl ? 'quick-actions-image' : 'quick-actions-monogram'} viewBox="0 0 16 16" aria-hidden="true">
+            {iconUrl ? (
+              <image href={iconUrl} width="16" height="16" preserveAspectRatio="xMidYMid slice" onError={() => setFailedUrl(iconUrl)} />
+            ) : (
+              <text x="8" y="8" textAnchor="middle" dominantBaseline="central">
+                {monogram(app)}
+              </text>
+            )}
+          </svg>
+        }
+        aria-current={selected || undefined}
+        aria-haspopup={hasActions ? 'menu' : undefined}
+        aria-expanded={hasActions ? selected : undefined}
+        aria-controls={selected && hasActions ? listId : undefined}
+        onClick={onClick}
+      />
+      <span className="quick-actions-dot">
+        <AppStatus app={app} launchPhase={launchPhase} />
+      </span>
+    </div>
+  );
 }
 
 function letButtonHandleEnter(event: KeyboardEvent<HTMLButtonElement>) {
@@ -92,7 +149,7 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
     <Panel tone="inherit">
       <PanelHeader>
         <Cluster alignItems="center" gap={2}>
-          <AppIcon size="md" monogram={monogram(app)} />
+          <AppIcon size="md" monogram={monogram(app)} src={app.iconUrl} />
           <Stack gap={0}>
             <Heading level={2} variant="compact">
               {name}
@@ -269,52 +326,22 @@ export function QuickActions() {
             aria-activedescendant={tileId(selected)}
             onPointerMove={({ clientX, clientY }) => aim(clientX, clientY)}
           >
-            {apps.map((entry, index) => {
-              const current = index === selected;
-              const hasActions = entry.actions.length > 0;
-              const entryLaunchPhase = launches.get(entry.id)?.phase;
-              const label = `${entry.name}, ${status(language, entry, entryLaunchPhase)}`;
-              return (
-                <div
-                  className="quick-actions-tile"
-                  key={entry.id}
-                  role="presentation"
-                  data-selected={current || undefined}
-                  style={angleStyle(angleOf(index, apps.length))}
-                >
-                  <IconButton
-                    id={tileId(index)}
-                    type="button"
-                    size="lg"
-                    variant="secondary"
-                    role="menuitem"
-                    tabIndex={-1}
-                    label={label}
-                    aria-label={label}
-                    title={label}
-                    icon={
-                      <svg className="quick-actions-monogram" viewBox="0 0 16 16" aria-hidden="true">
-                        <text x="8" y="8" textAnchor="middle" dominantBaseline="central">
-                          {monogram(entry)}
-                        </text>
-                      </svg>
-                    }
-                    aria-current={current || undefined}
-                    aria-haspopup={hasActions ? 'menu' : undefined}
-                    aria-expanded={hasActions ? current : undefined}
-                    aria-controls={current && hasActions ? listId : undefined}
-                    onClick={() => {
-                      selectApp(entry.id);
-                      wheel.current?.focus({ preventScroll: true });
-                      if (!entry.connection) launch(entry);
-                    }}
-                  />
-                  <span className="quick-actions-dot">
-                    <AppStatus app={entry} launchPhase={entryLaunchPhase} />
-                  </span>
-                </div>
-              );
-            })}
+            {apps.map((entry, index) => (
+              <AppTile
+                key={entry.id}
+                app={entry}
+                index={index}
+                angle={angleOf(index, apps.length)}
+                selected={index === selected}
+                language={language}
+                launchPhase={launches.get(entry.id)?.phase}
+                onClick={() => {
+                  selectApp(entry.id);
+                  wheel.current?.focus({ preventScroll: true });
+                  if (!entry.connection) launch(entry);
+                }}
+              />
+            ))}
           </div>
         )}
       </div>
