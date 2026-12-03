@@ -19,11 +19,12 @@ import {
   Text,
   VisuallyHidden,
 } from '@egdev/ui';
-import { type CSSProperties, type KeyboardEvent, type Ref, useLayoutEffect } from 'react';
+import { type CSSProperties, type KeyboardEvent, type Ref, useLayoutEffect, useRef } from 'react';
 import nexoLogo from '../../src-tauri/app-icon.svg';
 import { t } from '../i18n';
 import type { Language } from '../model';
 import { accentVariables } from '../settings/palette';
+import { useCoreBackdrop } from './use-core-backdrop';
 import { angleOf, canShow, type LaunchPhase, useQuickActions, type WidgetApp } from './use-quick-actions';
 import './quick-actions.css';
 
@@ -193,15 +194,17 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
 }
 
 export function QuickActions() {
-  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings } = useQuickActions();
-  const { opening, highlight, phase, apps, launches, catalog } = view;
+  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings, finishMotion } = useQuickActions();
+  const { opening, highlight, phase, motion, apps, launches, catalog } = view;
+  const core = useRef<HTMLDivElement>(null);
+  useCoreBackdrop(stage, core, motion === 'open' ? opening : null);
   const hasApp = !!app;
   useLayoutEffect(() => {
     if (opening) (hasApp ? wheel.current : stage.current)?.focus({ preventScroll: true });
   }, [opening, hasApp, stage, wheel]);
 
   if (!opening) return null;
-  const { language, side, accent, scale } = opening;
+  const { language, side, accent, scale, blur, opacity, generation } = opening;
   const selected = app ? apps.indexOf(app) : -1;
   const highlighted = highlight?.index;
   const launchPhase = app && launches.get(app.id)?.phase;
@@ -210,15 +213,30 @@ export function QuickActions() {
   const emptyTitle = t(language, 'quickActions.emptyConfig');
   const settings = t(language, 'quickActions.settings');
   const announcement = activeItem?.label ?? (app ? `${app.name}, ${status(language, app, launchPhase)}` : empty ? emptyTitle : '');
-  const style = { ...accentVariables(accent), '--qa-scale': scale / 100 } as CSSProperties;
+  const style = { ...accentVariables(accent), '--qa-scale': scale / 100, '--qa-opacity': `${opacity}%`, '--qa-blur': `${blur}px` } as CSSProperties;
 
   return (
-    <div className="quick-actions" ref={stage} tabIndex={-1} lang={language} style={style}>
-      <div className="quick-actions-halo" aria-hidden="true" />
-      <div className="quick-actions-core">
+    <div
+      key={generation}
+      className="quick-actions"
+      data-motion={motion}
+      inert={motion === 'closing'}
+      ref={stage}
+      tabIndex={-1}
+      lang={language}
+      style={style}
+      onAnimationEnd={({ animationName, currentTarget, target }) => {
+        if (currentTarget !== target) return;
+        if (animationName === 'quick-actions-enter') finishMotion(generation, 'entering');
+        if (animationName === 'quick-actions-exit') finishMotion(generation, 'closing');
+      }}
+    >
+      <div className="quick-actions-track" aria-hidden="true" />
+      <div className="quick-actions-core" ref={core}>
         <img src={nexoLogo} alt="Nexo" />
         {app && (
           <svg className="quick-actions-beam" style={angleStyle(angleOf(selected, apps.length))} viewBox="0 0 100 100" aria-hidden="true">
+            <circle className="quick-actions-beam-base" cx="50" cy="50" r="45" fill="none" strokeWidth="1" />
             <path className="quick-actions-beam-tip" d="M89 28 A45 45 0 0 1 89 72" fill="none" strokeWidth="4" strokeLinecap="round" />
           </svg>
         )}

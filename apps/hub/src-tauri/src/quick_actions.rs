@@ -1,5 +1,5 @@
 use crate::{config, position::WorkArea};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 use tauri::{
     App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
     WebviewWindowBuilder, ipc::Invoke, plugin::TauriPlugin, utils::config::WindowConfig,
@@ -11,6 +11,7 @@ const INVALID: &str = "nexo.quickActions.invalid";
 const TAKEN: &str = "nexo.quickActions.taken";
 const UNAUTHORIZED: &str = "Ventana no autorizada";
 const MAX_SHORTCUT_CHARS: usize = 64;
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +66,80 @@ enum Gesture {
 #[derive(Default)]
 pub(crate) struct Registration(Mutex<Option<Binding>>);
 
+#[derive(Default)]
+pub(crate) struct CloseState(Mutex<CloseFlow>);
+
+#[derive(Default)]
+enum WidgetPhase {
+    #[default]
+    Hidden,
+    Open,
+    Closing {
+        settings: bool,
+    },
+}
+
+#[derive(Default)]
+struct CloseFlow {
+    generation: u64,
+    phase: WidgetPhase,
+}
+
+impl CloseFlow {
+    fn opened(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.phase = WidgetPhase::Open;
+        self.generation
+    }
+
+    #[cfg(any(windows, test))]
+    fn allows_clip(&self, generation: u64) -> bool {
+        generation == self.generation && matches!(self.phase, WidgetPhase::Open)
+    }
+
+    fn request<E>(
+        &mut self,
+        generation: u64,
+        settings: bool,
+        emit: impl FnOnce(u64) -> Result<(), E>,
+        schedule: impl FnOnce(u64, Duration),
+    ) -> Result<(), E> {
+        if generation != self.generation {
+            return Ok(());
+        }
+        match &mut self.phase {
+            WidgetPhase::Open => {
+                self.phase = WidgetPhase::Closing { settings };
+                // Even if event delivery fails, the watchdog owns the same close.
+                schedule(generation, CLOSE_TIMEOUT);
+                emit(generation)
+            }
+            WidgetPhase::Closing { settings: queued } => {
+                *queued |= settings;
+                Ok(())
+            }
+            WidgetPhase::Hidden => Ok(()),
+        }
+    }
+
+    // Only the close acknowledgement or its watchdog can hide this opening.
+    fn finish<E>(
+        &mut self,
+        generation: u64,
+        hide: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
+        let WidgetPhase::Closing { settings } = self.phase else {
+            return Ok(None);
+        };
+        if generation != self.generation {
+            return Ok(None);
+        }
+        hide()?;
+        self.phase = WidgetPhase::Hidden;
+        Ok(Some(settings))
+    }
+}
+
 fn replace(
     active: &mut Option<Binding>,
     next: Option<Binding>,
@@ -98,7 +173,11 @@ pub(crate) fn authorize(expected: &str, label: &str) -> Result<(), &'static str>
 fn allows_invoke(label: &str, command: &str) -> bool {
     match command {
         "quick_actions_apps" => matches!(label, "main" | LABEL),
-        "launch_quick_actions_app" | "open_quick_actions_settings" => label == LABEL,
+        "set_surface_clip" => crate::window_clip::may_create_layer(label, false),
+        "launch_quick_actions_app"
+        | "open_quick_actions_settings"
+        | "request_close_quick_actions"
+        | "hide_quick_actions" => label == LABEL,
         _ => {
             label != LABEL
                 || matches!(
@@ -106,7 +185,7 @@ fn allows_invoke(label: &str, command: &str) -> bool {
                     "registry_snapshot"
                         | "activate_connected_menu_item"
                         | "show_connected_app"
-                        | "hide_quick_actions"
+                        | "backdrop_available"
                 )
         }
     }
@@ -171,23 +250,123 @@ pub(crate) async fn apply_quick_actions(
     rx.recv().await.ok_or(TAKEN.to_owned())?
 }
 
-#[tauri::command]
-pub(crate) fn hide_quick_actions(window: WebviewWindow) -> Result<(), String> {
+fn on_ui(
+    window: WebviewWindow,
+    operation: impl FnOnce(&WebviewWindow) -> tauri::Result<()> + Send + 'static,
+) -> Result<(), String> {
     authorize(LABEL, window.label())?;
-    window.hide().map_err(|error| error.to_string())
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Err(error) = operation(&target) {
+                eprintln!("could not close Nexo quick actions: {error}");
+            }
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub(crate) fn open_quick_actions_settings(window: WebviewWindow) -> Result<(), String> {
-    hide_quick_actions(window.clone())?;
-    let app = window.app_handle();
-    crate::show_flyout(app).map_err(|error| error.to_string())?;
-    app.emit_to(
-        "main",
-        "open-settings",
-        serde_json::json!({"tab": "widget"}),
+pub(crate) fn request_close_quick_actions(
+    window: WebviewWindow,
+    generation: u64,
+) -> Result<(), String> {
+    on_ui(window, move |window| {
+        request_close(window, Some(generation), false)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn hide_quick_actions(window: WebviewWindow, generation: u64) -> Result<(), String> {
+    on_ui(window, move |window| finish_close(window, generation))
+}
+
+#[tauri::command]
+pub(crate) fn open_quick_actions_settings(
+    window: WebviewWindow,
+    generation: u64,
+) -> Result<(), String> {
+    on_ui(window, move |window| {
+        request_close(window, Some(generation), true)
+    })
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Cycle {
+    generation: u64,
+}
+
+pub(crate) fn request_close(
+    window: &WebviewWindow,
+    generation: Option<u64>,
+    settings: bool,
+) -> tauri::Result<()> {
+    let state = window.app_handle().state::<CloseState>();
+    let Ok(mut flow) = state.0.try_lock() else {
+        return Ok(());
+    };
+    let generation = generation.unwrap_or(flow.generation);
+    flow.request(
+        generation,
+        settings,
+        |generation| {
+            // The desktop visual does not move with CSS; keep it off during exit.
+            #[cfg(windows)]
+            crate::windows_backdrop::hide(crate::window_clip::Target::QuickActions);
+            window.emit_to(LABEL, "quick-actions-closing", Cycle { generation })
+        },
+        |generation, delay| schedule_close_timeout(window, generation, delay),
     )
-    .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn allows_surface_clip(app: &AppHandle, generation: u64) -> bool {
+    app.state::<CloseState>()
+        .0
+        .try_lock()
+        .is_ok_and(|flow| flow.allows_clip(generation))
+}
+
+fn schedule_close_timeout(window: &WebviewWindow, generation: u64, delay: Duration) {
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let target = window.clone();
+        if let Err(error) = window.run_on_main_thread(move || {
+            if let Err(error) = finish_close(&target, generation) {
+                eprintln!("could not hide Nexo quick actions after close timeout: {error}");
+            }
+        }) {
+            eprintln!("could not schedule Nexo quick-action close timeout: {error}");
+        }
+    });
+}
+
+fn finish_close(window: &WebviewWindow, generation: u64) -> tauri::Result<()> {
+    let settings = {
+        let state = window.app_handle().state::<CloseState>();
+        let Ok(mut flow) = state.0.try_lock() else {
+            return Ok(());
+        };
+        flow.finish(generation, || window.hide())?
+    };
+    if let Some(settings) = settings {
+        let closed = emit_closed(window, generation);
+        if settings {
+            let app = window.app_handle();
+            crate::show_flyout(app)?;
+            app.emit_to(
+                "main",
+                "open-settings",
+                serde_json::json!({"tab": "widget"}),
+            )?;
+        }
+        closed?;
+    }
+    Ok(())
+}
+
+fn emit_closed(window: &WebviewWindow, generation: u64) -> tauri::Result<()> {
+    window.emit_to(LABEL, "quick-actions-closed", Cycle { generation })
 }
 
 pub(crate) fn plugin() -> TauriPlugin<tauri::Wry> {
@@ -217,7 +396,7 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut, event: ShortcutEvent) ->
 
     match active.gesture(shortcut, event.state, window.is_visible()?) {
         Some(Gesture::Open(mode)) => open(app, &window, mode),
-        Some(Gesture::Hide) => window.hide(),
+        Some(Gesture::Hide) => request_close(&window, None, false),
         Some(Gesture::Release) => {
             app.emit_to(LABEL, "quick-actions-release", serde_json::json!({}))
         }
@@ -250,16 +429,22 @@ struct Opened {
     accent: String,
     language: String,
     scale: u8,
+    opacity: u8,
+    blur: u8,
+    generation: u64,
     apps: Vec<config::QuickActionsApp>,
 }
 
 impl Opened {
-    fn new(mode: Mode, settings: config::Settings) -> Self {
+    fn new(mode: Mode, settings: config::Settings, generation: u64) -> Self {
         Self {
             mode,
             accent: settings.accent,
             language: settings.language,
             scale: settings.quick_actions_scale,
+            opacity: settings.opacity,
+            blur: settings.blur,
+            generation,
             apps: settings.quick_actions_apps,
         }
     }
@@ -279,7 +464,7 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
     };
     let work = monitor.work_area();
     let config = window_config(app)?;
-    let payload = Opened::new(mode, saved_settings(app));
+    let settings = saved_settings(app);
     let (position, size) = widget_bounds(
         &WorkArea {
             x: work.position.x,
@@ -290,7 +475,7 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
         cursor,
         LogicalSize::new(config.width, config.height),
         monitor.scale_factor(),
-        payload.scale,
+        settings.quick_actions_scale,
     );
     // Move first so the destination monitor's DPI transition happens before
     // applying the final physical size. Windows can adjust the origin on a DPI change.
@@ -300,12 +485,27 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
         window.set_position(position)?;
     }
 
-    window.show()?;
-    let result = window
-        .set_focus()
-        .and_then(|()| app.emit_to(LABEL, "quick-actions-opened", payload));
+    let state = app.state::<CloseState>();
+    let generation = state
+        .0
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .opened();
+    // Reset the renderer before revealing the new opening.
+    let result = app
+        .emit_to(
+            LABEL,
+            "quick-actions-opened",
+            Opened::new(mode, settings, generation),
+        )
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus());
     if result.is_err() {
+        if let Ok(mut flow) = state.0.try_lock() {
+            flow.phase = WidgetPhase::Hidden;
+        }
         let _ = window.hide();
+        let _ = emit_closed(window, generation);
     }
     result
 }

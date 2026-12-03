@@ -61,8 +61,35 @@ pub(crate) fn geometry_match(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    Main,
+    QuickActions,
+}
+
+impl Target {
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "main" => Some(Self::Main),
+            crate::quick_actions::LABEL => Some(Self::QuickActions),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn radius(self, clip: &Clip) -> Result<f32, String> {
+        clip.validate()?;
+        match self {
+            Self::Main => Ok(0.0),
+            Self::QuickActions if clip.content_width == clip.content_height => {
+                Ok(clip.content_width as f32 * 0.5)
+            }
+            Self::QuickActions => Err("Invalid circular backdrop geometry".into()),
+        }
+    }
+}
+
 pub(crate) fn may_create_layer(label: &str, closing: bool) -> bool {
-    label == "main" && !closing
+    !closing && Target::from_label(label).is_some()
 }
 
 pub(crate) fn physical_sigma(blur: u8, opacity: u8, scale: f64) -> Result<Option<f32>, String> {
@@ -166,12 +193,36 @@ mod tests {
     }
 
     #[test]
-    fn only_main_can_create_a_layer_and_never_during_shutdown() {
-        assert!(may_create_layer("main", false));
-        assert!(!may_create_layer("main", true));
+    fn only_main_and_quick_actions_can_create_layers_and_never_during_shutdown() {
+        for label in ["main", "quick-actions"] {
+            assert!(may_create_layer(label, false), "{label}");
+            assert!(!may_create_layer(label, true), "{label}");
+        }
         for label in ["widget", "detail", "settings", "", "arbitrary-hwnd"] {
             assert!(!may_create_layer(label, false));
         }
+    }
+
+    #[test]
+    fn computes_a_half_diameter_radius_only_for_the_widget_circle() {
+        let circle = Clip {
+            x: 249,
+            y: 449,
+            content_width: 101,
+            content_height: 101,
+            ..clip()
+        };
+        assert_eq!(Target::QuickActions.radius(&circle), Ok(50.5));
+        assert_eq!(Target::Main.radius(&circle), Ok(0.0));
+        assert_eq!(Target::Main.radius(&clip()), Ok(0.0));
+        assert_eq!(
+            Target::QuickActions.radius(&clip()),
+            Err("Invalid circular backdrop geometry".into())
+        );
+        assert_eq!(
+            Target::QuickActions.radius(&Clip { x: 501, ..circle }),
+            Err("Invalid content backdrop geometry".into())
+        );
     }
 
     #[test]

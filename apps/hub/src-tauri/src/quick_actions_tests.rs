@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use tauri_plugin_global_shortcut::ShortcutState::{Pressed, Released};
 
@@ -117,6 +117,8 @@ fn quick_actions_opened_serializes_saved_preferences_and_preserves_order() {
     let settings = config::Settings {
         accent: "#123456".into(),
         language: "en".into(),
+        opacity: 63,
+        blur: 17,
         quick_actions_scale: 85,
         quick_actions_apps: vec![
             config::QuickActionsApp {
@@ -133,9 +135,10 @@ fn quick_actions_opened_serializes_saved_preferences_and_preserves_order() {
         ..Default::default()
     };
     assert_eq!(
-        serde_json::to_value(Opened::new(Mode::Hold, settings)).unwrap(),
+        serde_json::to_value(Opened::new(Mode::Hold, settings, 7)).unwrap(),
         serde_json::json!({
             "mode": "hold", "accent": "#123456", "language": "en", "scale": 85,
+            "opacity": 63, "blur": 17, "generation": 7,
             "apps": [
                 {"id": "quorb", "enabled": true, "disabledActions": ["capture"]},
                 {"id": "cadencia", "enabled": false, "disabledActions": []}
@@ -189,6 +192,7 @@ fn commands_are_scoped_to_the_window_that_uses_them() {
         "registry_snapshot",
         "activate_connected_menu_item",
         "show_connected_app",
+        "backdrop_available",
         "hide_quick_actions",
     ] {
         assert!(allows_invoke(LABEL, command), "{command}");
@@ -207,6 +211,9 @@ fn commands_are_scoped_to_the_window_that_uses_them() {
 fn quick_actions_new_commands_are_restricted_to_the_contract_labels() {
     let cases = [
         ("quick_actions_apps", true, true),
+        ("set_surface_clip", true, true),
+        ("request_close_quick_actions", false, true),
+        ("hide_quick_actions", false, true),
         ("launch_quick_actions_app", false, true),
         ("open_quick_actions_settings", false, true),
     ];
@@ -371,8 +378,81 @@ fn rolls_back_the_new_registration_if_removing_the_old_one_fails() {
 }
 
 #[test]
-fn only_the_widget_hides_on_focus_loss() {
-    use std::cell::Cell;
+fn close_request_emits_once_and_waits_for_a_matching_acknowledgement() {
+    let mut flow = CloseFlow::default();
+    let generation = flow.opened();
+    let events = RefCell::new(Vec::new());
+    let emit = |id| {
+        assert_eq!(id, generation);
+        events.borrow_mut().push("closing");
+        Ok::<_, &str>(())
+    };
+    let schedule = |id, delay| {
+        assert_eq!(id, generation);
+        assert_eq!(delay, Duration::from_millis(250));
+        events.borrow_mut().push("watchdog");
+    };
+    let hide = || {
+        events.borrow_mut().push("hide");
+        Ok::<_, &str>(())
+    };
+
+    assert!(flow.allows_clip(generation));
+    assert_eq!(flow.finish(generation, hide), Ok(None));
+    assert_eq!(flow.request(generation, false, emit, schedule), Ok(()));
+    assert_eq!(flow.request(generation, false, emit, schedule), Ok(()));
+    assert!(!flow.allows_clip(generation));
+    assert_eq!(flow.finish(generation - 1, hide), Ok(None));
+    assert_eq!(*events.borrow(), ["watchdog", "closing"]);
+    assert_eq!(flow.finish(generation, hide), Ok(Some(false)));
+    assert_eq!(flow.finish(generation, hide), Ok(None));
+    assert_eq!(*events.borrow(), ["watchdog", "closing", "hide"]);
+}
+
+#[test]
+fn timeout_hides_even_without_a_renderer_and_cannot_hide_a_later_opening() {
+    let mut flow = CloseFlow::default();
+    let first = flow.opened();
+    let timer = Cell::new(None);
+    let hides = Cell::new(0);
+    let hide = || {
+        hides.set(hides.get() + 1);
+        Ok::<_, &str>(())
+    };
+    assert_eq!(
+        flow.request(
+            first,
+            true,
+            |_| Err("renderer unavailable"),
+            |id, delay| timer.set(Some((id, delay))),
+        ),
+        Err("renderer unavailable")
+    );
+    let (timeout_generation, delay) = timer.get().unwrap();
+    assert_eq!(delay, Duration::from_millis(250));
+    assert_eq!(hides.get(), 0);
+    // The real watchdog calls exactly the same completion path as the renderer.
+    assert_eq!(flow.finish(timeout_generation, hide), Ok(Some(true)));
+    assert_eq!(hides.get(), 1);
+    let second = flow.opened();
+    assert_ne!(second, first);
+    assert!(!flow.allows_clip(first));
+    assert!(flow.allows_clip(second));
+    assert_eq!(
+        flow.request(
+            first,
+            false,
+            |_| panic!("stale request emitted"),
+            |_, _| panic!("stale watchdog")
+        ),
+        Ok::<_, &str>(())
+    );
+    assert_eq!(flow.finish(timeout_generation, hide), Ok(None));
+    assert_eq!(hides.get(), 1);
+}
+
+#[test]
+fn only_the_widget_requests_close_on_focus_loss() {
     use tauri::WindowEvent::Focused;
 
     for (label, event, hidden) in [
@@ -399,20 +479,20 @@ fn only_the_widget_hides_on_focus_loss() {
 }
 
 #[test]
-fn closing_the_widget_hides_it_without_destroying_it() {
+fn closing_the_widget_requests_exit_without_destroying_it() {
     let operations = RefCell::new(Vec::new());
     assert_eq!(
         crate::handle_close_request(
             LABEL,
             || operations.borrow_mut().push("prevent"),
             || {
-                operations.borrow_mut().push("hide");
+                operations.borrow_mut().push("request close");
                 Ok::<_, ()>(())
             }
         ),
         Ok(())
     );
-    assert_eq!(*operations.borrow(), ["prevent", "hide"]);
+    assert_eq!(*operations.borrow(), ["prevent", "request close"]);
 }
 
 #[test]

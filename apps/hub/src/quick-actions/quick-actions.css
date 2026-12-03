@@ -14,7 +14,18 @@
   outline: none;
 }
 
-.quick-actions-halo,
+.quick-actions[data-motion="entering"] { animation: quick-actions-enter var(--duration-fast) var(--ease-out) both; }
+.quick-actions[data-motion="closing"] { animation: quick-actions-exit var(--duration-fast) var(--ease-snappy) both; }
+
+@keyframes quick-actions-enter {
+  from { opacity: 0; transform: translate(4%, 4%) scale(0.92); }
+}
+
+@keyframes quick-actions-exit {
+  to { opacity: 0; transform: translate(4%, 4%) scale(0.92); }
+}
+
+.quick-actions-track,
 .quick-actions-core {
   position: absolute;
   inset: 50% auto auto 50%;
@@ -23,9 +34,10 @@
   pointer-events: none;
 }
 
-.quick-actions-halo {
-  inline-size: calc(2 * (var(--qa-radius) + var(--qa-tile-size)));
-  background: radial-gradient(circle closest-side, transparent 22%, var(--color-surface-overlay) 62%, transparent);
+.quick-actions-track {
+  inline-size: calc(2 * var(--qa-radius));
+  border: var(--border-width) solid var(--color-border-hairline-strong);
+  border-radius: var(--radius-full);
 }
 
 .quick-actions-core {
@@ -34,9 +46,13 @@
   display: grid;
   place-items: center;
   border-radius: var(--radius-full);
-  /* Quorb-style glass: translucent fill with backdrop blur behind the logo. */
   background: var(--gradient-glass-card), var(--color-surface-overlay);
-  backdrop-filter: blur(var(--blur-glass)) saturate(150%);
+  backdrop-filter: blur(var(--qa-blur)) saturate(150%);
+}
+
+@supports (background: color-mix(in srgb, transparent, transparent)) {
+  /* Tint the desktop visual without relying on CSS to blur outside this webview. */
+  .quick-actions-core { background: var(--gradient-glass-card), color-mix(in srgb, var(--color-surface-2) var(--qa-opacity), transparent); }
 }
 
 .quick-actions-core img {
@@ -62,6 +78,7 @@
   transition: transform var(--duration-fast) var(--ease-out);
 }
 
+.quick-actions-beam-base { stroke: var(--color-border-hairline-strong); }
 .quick-actions-beam-tip { stroke: var(--hub-accent); }
 
 .quick-actions-wheel {
@@ -146,12 +163,12 @@
 .quick-actions-keys { white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
+  .quick-actions[data-motion] { animation: none; }
   .quick-actions-beam,
   .quick-actions-tile { transition: none; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .quick-actions-halo { display: none; }
   .quick-actions-tile,
   .quick-actions-core { background: var(--color-surface-2); backdrop-filter: none; }
 }

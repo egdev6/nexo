@@ -193,34 +193,39 @@ async fn set_surface_clip(
     opacity: u8,
     generation: u64,
 ) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Ventana no autorizada".into());
-    }
+    use window_clip::Target;
+
+    let layer = Target::from_label(window.label()).ok_or("Ventana no autorizada")?;
     if let Some(clip) = &clip {
-        clip.validate()?;
+        layer.radius(clip)?;
     }
     window_clip::physical_sigma(blur, opacity, 1.0)?;
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let target = window.clone();
     window
         .run_on_main_thread(move || {
-            let allowed = target
-                .app_handle()
-                .state::<MotionState>()
-                .0
-                .try_lock()
-                .map(|motion| {
-                    let snapshot = motion.snapshot();
-                    snapshot.phase == window_motion::Phase::Open
-                        && snapshot.generation == generation
-                })
-                .unwrap_or(false);
+            let allowed = match layer {
+                Target::Main => target
+                    .app_handle()
+                    .state::<MotionState>()
+                    .0
+                    .try_lock()
+                    .is_ok_and(|motion| {
+                        let snapshot = motion.snapshot();
+                        snapshot.phase == window_motion::Phase::Open
+                            && snapshot.generation == generation
+                    }),
+                Target::QuickActions => {
+                    quick_actions::allows_surface_clip(target.app_handle(), generation)
+                        && target.is_visible().unwrap_or(false)
+                }
+            };
             let result = if !allowed {
                 Ok(())
             } else if let Some(clip) = clip {
                 windows_backdrop::apply(&target, clip, blur, opacity)
             } else {
-                windows_backdrop::hide();
+                windows_backdrop::hide(layer);
                 Ok(())
             };
             let _ = tx.try_send(result);
@@ -390,7 +395,7 @@ impl Surface for NativeFlyout<'_> {
     fn motion(&self, snapshot: MotionSnapshot) {
         #[cfg(windows)]
         if snapshot.phase != window_motion::Phase::Open {
-            windows_backdrop::hide();
+            windows_backdrop::hide(window_clip::Target::Main);
         }
         if let Err(error) = self.0.emit("flyout-motion", snapshot) {
             eprintln!("could not send flyout motion: {error}");
@@ -728,6 +733,7 @@ pub fn run() {
         .manage(VisibilityState::default())
         .manage(MotionState::default())
         .manage(quick_actions::Registration::default())
+        .manage(quick_actions::CloseState::default())
         .manage(config::ConfigLock::default())
         .manage(i18n::Presentation::default())
         .manage(self_update::PendingUpdate::default())
@@ -770,6 +776,7 @@ pub fn run() {
             apply_saved_language,
             runtime::registry_snapshot,
             quick_actions::apply_quick_actions,
+            quick_actions::request_close_quick_actions,
             quick_actions::hide_quick_actions,
             quick_actions::open_quick_actions_settings,
             quick_actions_apps::quick_actions_apps,
@@ -819,6 +826,7 @@ pub fn run() {
             config::quit_after_settings,
             apply_saved_language,
             quick_actions::apply_quick_actions,
+            quick_actions::request_close_quick_actions,
             quick_actions::hide_quick_actions,
             quick_actions::open_quick_actions_settings,
             installed_apps,
@@ -850,6 +858,13 @@ pub fn run() {
                         && let Some(flyout) = window.app_handle().get_webview_window("main")
                     {
                         hide_window(&flyout)
+                    } else if window.label() == quick_actions::LABEL {
+                        window
+                            .app_handle()
+                            .get_webview_window(quick_actions::LABEL)
+                            .map_or(Ok(()), |widget| {
+                                quick_actions::request_close(&widget, None, false)
+                            })
                     } else {
                         window.hide()
                     }

@@ -86,12 +86,31 @@ const sessions = new Map<string, (event: { payload: unknown }) => void>();
 let publish: ((snapshot: RegistrySnapshot) => void) | undefined;
 let apps: RegistryApp[];
 let available: QuickActionsApp[] | undefined;
+let generation: number;
+let reducedMotion: boolean;
+let nativeBackdrop: boolean;
 
 beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
+  generation = 0;
+  reducedMotion = true;
+  nativeBackdrop = false;
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    matches: media === '(prefers-reduced-motion: reduce)' && reducedMotion,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
   native.isTauri.mockReturnValue(true);
-  native.invoke.mockImplementation(async (command: string) => (command === 'quick_actions_apps' ? (available ?? apps.map(include)) : null));
+  native.invoke.mockImplementation(async (command: string, args?: { generation: number }) => {
+    if (command === 'quick_actions_apps') return available ?? apps.map(include);
+    if (command === 'backdrop_available') return nativeBackdrop;
+    if (command === 'request_close_quick_actions' || command === 'open_quick_actions_settings') {
+      sessions.get('quick-actions-closing')?.({ payload: { generation: args?.generation ?? generation } });
+    }
+    return null;
+  });
   sessions.clear();
   apps = [antena, recado, pizarra];
   available = undefined;
@@ -136,12 +155,40 @@ interface OpeningPayload {
   accent: string;
   language: Language;
   scale: number;
+  opacity: number;
+  blur: number;
   apps: QuickActionsAppSetting[];
 }
 
 async function opened(overrides: Partial<OpeningPayload> = {}) {
-  const payload = { mode: 'press', accent: '#ff0036', language: 'es', scale: 100, apps: apps.map(({ app }) => setting(app.id)), ...overrides };
+  const payload = {
+    generation: ++generation,
+    mode: 'press',
+    accent: '#ff0036',
+    language: 'es',
+    scale: 100,
+    opacity: 85,
+    blur: 24,
+    apps: apps.map(({ app }) => setting(app.id)),
+    ...overrides,
+  };
   await act(async () => sessions.get('quick-actions-opened')?.({ payload }));
+}
+
+function closing(id = generation) {
+  act(() => sessions.get('quick-actions-closing')?.({ payload: { generation: id } }));
+}
+
+function animationEnd(node: Element, name: string) {
+  // React uses the WebKit event in jsdom when AnimationEvent is unavailable.
+  const type = !('AnimationEvent' in window) && 'WebkitAnimation' in document.documentElement.style ? 'webkitAnimationEnd' : 'animationend';
+  fireEvent(node, Object.assign(new Event(type, { bubbles: true }), { animationName: name }));
+}
+
+function scene() {
+  const element = screen.getByRole('img', { name: 'Nexo' }).closest<HTMLElement>('.quick-actions');
+  if (!element) throw new Error('The Nexo logo is not inside the quick-actions widget.');
+  return element;
 }
 
 function release() {
@@ -160,7 +207,10 @@ const tileLabels = () =>
     .getAllByRole('menuitem')
     .map((tile) => tile.getAttribute('aria-label'));
 const press = (key: string, shiftKey = false) => fireEvent.keyDown(window, { key, shiftKey });
-const commands = () => native.invoke.mock.calls.filter(([command]) => command !== 'quick_actions_apps');
+const invocations = () => native.invoke.mock.calls.filter(([command]) => command !== 'backdrop_available');
+const commands = () => invocations().filter(([command]) => command !== 'quick_actions_apps');
+const closeRequest = () => ['request_close_quick_actions', { generation }];
+const hide = () => ['hide_quick_actions', { generation }];
 const launchCadencia = ['launch_quick_actions_app', { id: 'cadencia' }];
 function activation(app: RegistryApp, itemId: string) {
   const args = { id: app.app.id, generation: app.generation, menuRevision: app.menu_revision, itemId };
@@ -168,7 +218,7 @@ function activation(app: RegistryApp, itemId: string) {
 }
 
 async function expectHiddenAfter(command?: unknown[]) {
-  const expected = command ? [command, ['hide_quick_actions']] : [['hide_quick_actions']];
+  const expected = [...(command ? [command] : []), closeRequest(), hide()];
   await waitFor(() => expect(commands()).toEqual(expected));
   expect(screen.queryByRole('menu', { name: 'Acciones rápidas de Nexo' })).toBeNull();
 }
@@ -191,14 +241,119 @@ it('boots the widget for the quick-actions label and shows registry apps, status
   const open = screen.getByRole('button', { name: 'Abrir Antena' });
   expect(open.textContent).toBe('Abrir Antena · Shift Enter');
   expect(open.getAttribute('aria-keyshortcuts')).toBe('Shift+Enter');
-  expect(native.invoke.mock.calls).toEqual([['quick_actions_apps']]);
+  expect(invocations()).toEqual([['quick_actions_apps']]);
 });
 
-it('draws only the accent beam around the center, without guide circles', async () => {
+it('draws the accent beam and both bordered guide circles', async () => {
   await widget();
+  expect(document.querySelector('.quick-actions-track')?.getAttribute('aria-hidden')).toBe('true');
   expect(document.querySelector('.quick-actions-beam-tip')).not.toBeNull();
-  expect(document.querySelector('.quick-actions-track')).toBeNull();
-  expect(document.querySelector('.quick-actions-beam-base')).toBeNull();
+  const beamBase = document.querySelector('.quick-actions-beam-base');
+  expect(beamBase?.tagName).toBe('circle');
+  expect(beamBase?.getAttribute('r')).toBe('45');
+  expect(beamBase?.getAttribute('stroke-width')).toBe('1');
+});
+
+it('does not render a glow around the ring', async () => {
+  await widget();
+  expect(document.querySelector('.quick-actions-halo')).toBeNull();
+  expect(wheel()).toBeTruthy();
+});
+
+it('plays an exit after a native close request and acknowledges only when the widget animation ends', async () => {
+  reducedMotion = false;
+  await widget();
+  const node = scene();
+  expect(node.dataset.motion).toBe('entering');
+  animationEnd(node, 'quick-actions-enter');
+  expect(node.dataset.motion).toBe('open');
+  fireEvent.blur(window);
+  expect(scene()).toBe(node);
+  closing();
+  closing();
+  expect(node.dataset.motion).toBe('closing');
+  expect(commands()).toEqual([]);
+  animationEnd(wheel(), 'quick-actions-exit');
+  animationEnd(node, 'quick-actions-enter');
+  expect(node.dataset.motion).toBe('closing');
+  expect(commands()).toEqual([]);
+  animationEnd(node, 'quick-actions-exit');
+  expect(commands()).toEqual([hide()]);
+  expect(screen.queryByRole('img', { name: 'Nexo' })).toBeNull();
+});
+
+it('skips both animations with reduced motion and immediately acknowledges the close', async () => {
+  await widget();
+  expect(scene().dataset.motion).toBe('open');
+  closing();
+  expect(commands()).toEqual([hide()]);
+  expect(screen.queryByRole('img', { name: 'Nexo' })).toBeNull();
+});
+
+it('restarts entry on a new opening and ignores an earlier exit and close completion', async () => {
+  reducedMotion = false;
+  await widget();
+  const previous = generation;
+  closing();
+  const exited = scene();
+  expect(exited.dataset.motion).toBe('closing');
+  await opened();
+  expect(scene()).not.toBe(exited);
+  expect(scene().dataset.motion).toBe('entering');
+  animationEnd(exited, 'quick-actions-exit');
+  closing(previous);
+  act(() => sessions.get('quick-actions-closed')?.({ payload: { generation: previous } }));
+  expect(scene().dataset.motion).toBe('entering');
+  expect(commands()).toEqual([]);
+});
+
+it('clears a timed-out close even if the exit animation never completes', async () => {
+  reducedMotion = false;
+  await widget();
+  closing();
+  expect(scene().dataset.motion).toBe('closing');
+  act(() => sessions.get('quick-actions-closed')?.({ payload: { generation } }));
+  expect(screen.queryByRole('img', { name: 'Nexo' })).toBeNull();
+  expect(commands()).toEqual([]);
+  await opened();
+  expect(scene().dataset.motion).toBe('entering');
+});
+
+it('sends a centered physical circle clip with saved glass settings on open, scale and resize', async () => {
+  nativeBackdrop = true;
+  vi.stubGlobal('devicePixelRatio', 1.25);
+  let width = 760;
+  let height = 520;
+  let diameter = 88;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.matches('.quick-actions-core')
+      ? new DOMRect((width - diameter) / 2, (height - diameter) / 2, diameter, diameter)
+      : new DOMRect(0, 0, width, height);
+  });
+  const clips = () => commands().filter(([command]) => command === 'set_surface_clip');
+  const request = (width: number, height: number, x: number, y: number, size: number) => [
+    'set_surface_clip',
+    { clip: { width, height, x, y, contentWidth: size, contentHeight: size }, opacity: 63, blur: 17, generation },
+  ];
+  await widget({ opacity: 63, blur: 17 });
+  expect(clips()).toEqual([request(950, 650, 420, 270, 110)]);
+  expect(scene().style.getPropertyValue('--qa-opacity')).toBe('63%');
+  expect(scene().style.getPropertyValue('--qa-blur')).toBe('17px');
+  [width, height, diameter] = [1140, 780, 132];
+  await opened({ scale: 150, opacity: 63, blur: 17 });
+  expect(clips().at(-1)).toEqual(request(1425, 975, 630, 405, 165));
+  vi.stubGlobal('devicePixelRatio', 1.5);
+  await act(async () => fireEvent.resize(window));
+  expect(clips().at(-1)).toEqual(request(1710, 1170, 756, 486, 198));
+  expect(clips()).toHaveLength(3);
+});
+
+it('keeps the translucent center without submitting native geometry when backdrop support is unavailable', async () => {
+  await widget({ opacity: 63, blur: 17 });
+  expect(native.invoke).toHaveBeenCalledWith('backdrop_available');
+  expect(scene().style.getPropertyValue('--qa-opacity')).toBe('63%');
+  expect(scene().style.getPropertyValue('--qa-blur')).toBe('17px');
+  expect(commands()).toEqual([]);
 });
 
 it('orders included, enabled apps by settings and runs only live actions not disabled in settings', async () => {
@@ -306,7 +461,7 @@ it.each(['tile', 'button', 'Enter'])('opens a closed app with %s and shows filte
   expect(commands()).toEqual([launchCadencia]);
   available = [include(recado), { ...cadencia, connected: true, responsive: true }];
   await act(async () => publish?.({ revision: 2, apps: [recado, connectedCadencia] }));
-  expect(native.invoke.mock.calls).toEqual([['quick_actions_apps'], launchCadencia, ['quick_actions_apps']]);
+  expect(invocations()).toEqual([['quick_actions_apps'], launchCadencia, ['quick_actions_apps']]);
   expect(tileLabels()).toEqual(['Cadencia, Conectada', 'Recado, Conectada']);
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.queryByText('Las acciones aparecen cuando la app se conecta.')).toBeNull();
@@ -316,7 +471,7 @@ it.each(['tile', 'button', 'Enter'])('opens a closed app with %s and shows filte
       .map((row) => row.getAttribute('aria-label')),
   ).toEqual(['Ver calendario']);
   press('1');
-  await waitFor(() => expect(commands()).toEqual([launchCadencia, activation(connectedCadencia, 'calendar'), ['hide_quick_actions']]));
+  await waitFor(() => expect(commands()).toEqual([launchCadencia, activation(connectedCadencia, 'calendar'), closeRequest(), hide()]));
   expect(screen.queryByRole('menu', { name: 'Acciones rápidas de Nexo' })).toBeNull();
 });
 
@@ -338,7 +493,7 @@ it('times out at 20 seconds and retry launches the same app again', async () => 
   expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   press('Escape');
-  expect(commands()).toEqual([launchCadencia, launchCadencia, ['hide_quick_actions']]);
+  expect(commands()).toEqual([launchCadencia, launchCadencia, closeRequest(), hide()]);
   expect(screen.queryByRole('menu', { name: 'Acciones rápidas de Nexo' })).toBeNull();
 });
 
@@ -369,7 +524,7 @@ it.each(['Configurar el widget', 'Ajustes del widget'])('opens widget settings f
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: button }));
   });
-  expect(native.invoke.mock.calls).toEqual([['quick_actions_apps'], ['open_quick_actions_settings']]);
+  expect(commands()).toEqual([['open_quick_actions_settings', { generation }], hide()]);
   expect(screen.queryByRole('heading', { name: 'Widget vacío' })).toBeNull();
 });
 

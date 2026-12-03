@@ -10,6 +10,9 @@ interface Opened {
   accent: string;
   language: Language;
   scale: number;
+  blur: number;
+  opacity: number;
+  generation: number;
   apps: QuickActionsAppSetting[];
 }
 
@@ -24,6 +27,9 @@ type LaunchFailure = 'connectFailed' | 'launchFailed';
 export type LaunchPhase = 'opening' | LaunchFailure;
 type LaunchState = { phase: 'opening'; timer: number } | { phase: LaunchFailure };
 type Side = 'left' | 'right';
+type Motion = 'entering' | 'open' | 'closing';
+type CloseCommand = 'request_close_quick_actions' | 'open_quick_actions_settings';
+
 interface WidgetState {
   registry: RegistrySnapshot;
   opening: (Opened & { side: Side }) | null;
@@ -33,6 +39,8 @@ interface WidgetState {
   launches: ReadonlyMap<string, LaunchState>;
   highlight: { index: number; pointer: boolean } | null;
   phase: 'ready' | 'pending' | 'failed';
+  motion: Motion;
+  closeRequested: boolean;
 }
 
 const initial: WidgetState = {
@@ -44,6 +52,8 @@ const initial: WidgetState = {
   launches: new Map(),
   highlight: null,
   phase: 'ready',
+  motion: 'open',
+  closeRequested: false,
 };
 const turn = 2 * Math.PI;
 const connectionTimeout = 20_000;
@@ -51,6 +61,8 @@ const connectionTimeout = 20_000;
 export const angleOf = (index: number, count: number) => -Math.PI / 2 + (index * turn) / count;
 export const canShow = (app: RegistryApp) => app.responsive && app.capabilities.includes('show');
 const selectedApp = (state: WidgetState) => state.apps.find(({ id }) => id === state.appId);
+const isClosing = (state: WidgetState) => state.closeRequested || state.motion === 'closing';
+const inputLocked = (state: WidgetState) => isClosing(state) || state.phase === 'pending';
 
 function reconcileApps(state: WidgetState, registry = state.registry, catalog = state.catalog): WidgetState {
   const included = new Map(catalog?.map((app) => [app.id, app]));
@@ -113,16 +125,38 @@ export function useQuickActions() {
     commit({ ...initial, registry: state.registry });
   }, [commit]);
 
-  const dismiss = useCallback(() => {
-    if (!current.current.opening) return;
-    clearOpening();
-    void invoke('hide_quick_actions').catch((error) => console.error('No se pudo ocultar el widget de Nexo.', error));
-  }, [clearOpening]);
+  const dismiss = useCallback(
+    (command: CloseCommand = 'request_close_quick_actions') => {
+      const state = current.current;
+      if (!state.opening || isClosing(state)) return;
+      commit({ ...state, closeRequested: true });
+      void invoke(command, { generation: state.opening.generation }).catch((error) => {
+        const latest = current.current;
+        if (latest.opening === state.opening && latest.motion !== 'closing') commit({ ...latest, closeRequested: false });
+        console.error('No se pudo solicitar el cierre del widget de Nexo.', error);
+      });
+    },
+    [commit],
+  );
+
+  const finishMotion = useCallback(
+    (generation: number, motion: Exclude<Motion, 'open'>) => {
+      const state = current.current;
+      if (state.opening?.generation !== generation || state.motion !== motion) return;
+      if (motion === 'entering') {
+        commit({ ...state, motion: 'open' });
+      } else {
+        clearOpening();
+        void invoke('hide_quick_actions', { generation }).catch((error) => console.error('No se pudo ocultar el widget de Nexo.', error));
+      }
+    },
+    [clearOpening, commit],
+  );
 
   const execute = useCallback(
     async (command: () => Promise<boolean | null>) => {
       const state = current.current;
-      if (!state.opening || state.phase === 'pending') return;
+      if (!state.opening || inputLocked(state)) return;
       commit({ ...state, phase: 'pending' });
       let accepted: boolean | null;
       try {
@@ -130,7 +164,7 @@ export function useQuickActions() {
       } catch {
         accepted = false;
       }
-      if (current.current.opening !== state.opening) return;
+      if (current.current.opening !== state.opening || isClosing(current.current)) return;
       if (accepted === false) commit({ ...current.current, phase: 'failed' });
       else dismiss();
     },
@@ -160,7 +194,7 @@ export function useQuickActions() {
     (app: WidgetApp) => {
       const state = current.current;
       const { id } = app;
-      if (!state.opening || state.phase === 'pending' || selectedApp(state) !== app || app.connection || state.launches.get(id)?.phase === 'opening') return;
+      if (!state.opening || inputLocked(state) || selectedApp(state) !== app || app.connection || state.launches.get(id)?.phase === 'opening') return;
       const fail = (phase: LaunchFailure) => {
         const latest = current.current;
         if (latest.launches.get(id) !== attempt) return;
@@ -176,21 +210,13 @@ export function useQuickActions() {
   );
 
   function openSettings() {
-    const { opening } = current.current;
-    if (!opening) return;
-    void invoke('open_quick_actions_settings').then(
-      () => {
-        // Native already hides the window. Don't hide or clear a subsequent opening.
-        if (current.current.opening === opening) clearOpening();
-      },
-      (error) => console.error('No se pudo abrir la configuración del widget de Nexo.', error),
-    );
+    dismiss('open_quick_actions_settings');
   }
 
   const selectApp = useCallback(
     (id: string) => {
       const state = current.current;
-      if (!state.opening || state.phase === 'pending' || state.appId === id || !state.apps.some((app) => app.id === id)) return;
+      if (!state.opening || inputLocked(state) || state.appId === id || !state.apps.some((app) => app.id === id)) return;
       commit({ ...state, appId: id, highlight: null });
     },
     [commit],
@@ -211,7 +237,7 @@ export function useQuickActions() {
 
   function hover(app: WidgetApp, index: number, entering: boolean) {
     const state = current.current;
-    if (!state.opening || state.phase === 'pending' || selectedApp(state) !== app) return;
+    if (!state.opening || inputLocked(state) || selectedApp(state) !== app) return;
     if (entering && app.connection?.responsive && app.actions[index]?.enabled) {
       commit({ ...state, highlight: { index, pointer: true } });
     } else if (state.highlight?.pointer && state.highlight.index === index) {
@@ -221,6 +247,7 @@ export function useQuickActions() {
 
   useEffect(() => {
     if (!isTauri()) return;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     let mounted = true;
     let lastCatalogRequest = 0;
     const stops: (() => void)[] = [];
@@ -234,8 +261,8 @@ export function useQuickActions() {
     };
 
     async function refreshApps() {
-      const { opening } = current.current;
-      if (!opening) return;
+      const { opening, motion } = current.current;
+      if (!opening || motion === 'closing') return;
       const request = ++lastCatalogRequest;
       let catalog: QuickActionsApp[] | undefined;
       try {
@@ -246,7 +273,7 @@ export function useQuickActions() {
         }
       }
       const state = current.current;
-      if (!mounted || state.opening !== opening || request !== lastCatalogRequest) return;
+      if (!mounted || state.opening !== opening || state.motion === 'closing' || request !== lastCatalogRequest) return;
       commit(reconcileApps(state, state.registry, catalog ?? state.catalog ?? []));
     }
 
@@ -255,14 +282,33 @@ export function useQuickActions() {
         if (!mounted) return;
         const state = current.current;
         stopLaunches(state.launches);
-        commit({ ...initial, registry: state.registry, opening: { ...payload, side: panelSide() } });
+        commit({
+          ...initial,
+          registry: state.registry,
+          opening: { ...payload, side: panelSide() },
+          motion: reducedMotion?.matches ? 'open' : 'entering',
+        });
         void refreshApps();
+      }),
+    );
+    watch(
+      listen<{ generation: number }>('quick-actions-closing', ({ payload: { generation } }) => {
+        const state = current.current;
+        if (!mounted || state.opening?.generation !== generation || state.motion === 'closing') return;
+        stopLaunches(state.launches);
+        commit({ ...state, motion: 'closing' });
+        if (reducedMotion?.matches) finishMotion(generation, 'closing');
+      }),
+    );
+    watch(
+      listen<{ generation: number }>('quick-actions-closed', ({ payload: { generation } }) => {
+        if (mounted && current.current.opening?.generation === generation) clearOpening();
       }),
     );
     watch(
       listen('quick-actions-release', () => {
         const state = current.current;
-        if (!mounted || state.opening?.mode !== 'hold' || state.phase === 'pending') return;
+        if (!mounted || state.opening?.mode !== 'hold' || inputLocked(state)) return;
         const app = selectedApp(state);
         if (app && state.highlight) run(app, state.highlight.index);
         else dismiss();
@@ -272,6 +318,10 @@ export function useQuickActions() {
       subscribeRegistry((registry) => {
         const state = current.current;
         if (!mounted || registry.revision < state.registry.revision) return;
+        if (state.motion === 'closing') {
+          commit({ ...state, registry });
+          return;
+        }
         const launches = new Map(state.launches);
         for (const { app } of registry.apps) {
           stopLaunch(launches.get(app.id));
@@ -284,7 +334,7 @@ export function useQuickActions() {
 
     function onKeyDown(event: KeyboardEvent) {
       const state = current.current;
-      if (!state.opening || event.defaultPrevented) return;
+      if (!state.opening || isClosing(state) || event.defaultPrevented) return;
       const { key } = event;
       if (key === 'Escape') {
         event.preventDefault();
@@ -325,10 +375,14 @@ export function useQuickActions() {
       if (event.target === stage.current || event.target === wheel.current) dismiss();
     }
 
+    function onMotionPreference({ matches }: MediaQueryListEvent) {
+      const { opening, motion } = current.current;
+      if (matches && opening && motion !== 'open') finishMotion(opening.generation, motion);
+    }
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('click', onClick);
-    // Native owns focus-loss hiding; drop the webview selection as well.
-    window.addEventListener('blur', clearOpening);
+    reducedMotion?.addEventListener('change', onMotionPreference);
     return () => {
       mounted = false;
       stopLaunches(current.current.launches);
@@ -336,9 +390,9 @@ export function useQuickActions() {
       for (const stop of stops) stop();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', onClick);
-      window.removeEventListener('blur', clearOpening);
+      reducedMotion?.removeEventListener('change', onMotionPreference);
     };
-  }, [clearOpening, commit, dismiss, launch, run, selectApp, show]);
+  }, [clearOpening, commit, dismiss, finishMotion, launch, run, selectApp, show]);
 
-  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings };
+  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings, finishMotion };
 }

@@ -1,5 +1,5 @@
 //! Windows composition owned entirely by the UI thread. Never apply an HWND-wide backdrop.
-use crate::window_clip::{self, Clip, GeometryMatch};
+use crate::window_clip::{self, Clip, GeometryMatch, Target};
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
@@ -36,11 +36,20 @@ use windows_numerics::Vector2;
 type Result<T> = std::result::Result<T, String>;
 static UI_THREAD: AtomicU32 = AtomicU32::new(0);
 static DIAGNOSTICS: AtomicUsize = AtomicUsize::new(0);
+const LAYER_COUNT: usize = 2;
+
+#[derive(Clone, Copy)]
+enum Pending {
+    None,
+    Hide,
+    Destroy,
+}
+
 thread_local! {
     static STATE: RefCell<Option<Backend>> = const { RefCell::new(None) };
     static CLOSING: Cell<bool> = const { Cell::new(false) };
-    static PENDING_HIDE: Cell<bool> = const { Cell::new(false) };
-    static PENDING_DESTROY: Cell<bool> = const { Cell::new(false) };
+    static PENDING: [Cell<Pending>; LAYER_COUNT] =
+        const { [const { Cell::new(Pending::None) }; LAYER_COUNT] };
 }
 
 fn diagnostic(message: impl std::fmt::Display) {
@@ -100,25 +109,25 @@ fn snapshot(window: &WebviewWindow) -> Result<Snapshot> {
 
 pub fn apply(window: &WebviewWindow, clip: Clip, blur: u8, opacity: u8) -> Result<()> {
     require_ui()?;
-    if !window_clip::may_create_layer(window.label(), CLOSING.with(Cell::get)) {
-        return Err("Content backdrop is unavailable for this window or during shutdown".into());
-    }
-    clip.validate()?;
+    let target = Target::from_label(window.label())
+        .filter(|_| !CLOSING.with(Cell::get))
+        .ok_or("Content backdrop is unavailable for this window or during shutdown")?;
+    let radius = target.radius(&clip)?;
     let geometry = snapshot(window)?;
     let sigma = window_clip::physical_sigma(blur, opacity, geometry.scale)?;
     match window_clip::geometry_match(&clip, geometry.client, geometry.outer, geometry.visible) {
         GeometryMatch::Current => {}
         GeometryMatch::Stale => {
-            hide();
+            hide(target);
             return Ok(());
         }
         GeometryMatch::UnexpectedFrame => {
-            hide();
+            hide(target);
             return Err("Unexpected native surface frame".into());
         }
     }
     let Some(sigma) = sigma else {
-        hide();
+        hide(target);
         return Ok(());
     };
     let result = STATE.with(|state| {
@@ -133,7 +142,7 @@ pub fn apply(window: &WebviewWindow, clip: Clip, blur: u8, opacity: u8) -> Resul
         state
             .as_mut()
             .ok_or("Composition unavailable")?
-            .apply(geometry, clip, sigma)
+            .apply(target, geometry, clip, sigma, radius)
     });
     drain_pending();
     if let Err(error) = &result {
@@ -143,54 +152,75 @@ pub fn apply(window: &WebviewWindow, clip: Clip, blur: u8, opacity: u8) -> Resul
 }
 
 /// Called synchronously before publishing an animation phase or on resize.
-pub fn hide() {
+pub fn hide(target: Target) {
     if let Err(error) = require_ui() {
         diagnostic(error);
         return;
     }
-    PENDING_HIDE.with(|pending| pending.set(true));
-    drain_pending();
+    queue_change(target, Pending::Hide);
 }
+
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if window.label() != "main" || UI_THREAD.load(Ordering::Relaxed) == 0 {
+    let Some(target) = Target::from_label(window.label()) else {
+        return;
+    };
+    if UI_THREAD.load(Ordering::Relaxed) == 0 {
         return;
     }
     if let Err(error) = require_ui() {
         diagnostic(error);
         return;
     }
-    match event {
-        WindowEvent::Destroyed => PENDING_DESTROY.with(|pending| pending.set(true)),
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            // The DOM must supply a new matching clip. Never stretch into an opaque row.
-            PENDING_HIDE.with(|pending| pending.set(true));
-        }
+    let change = match event {
+        WindowEvent::Destroyed => Pending::Destroy,
+        // The DOM must supply a new matching clip after resize or a DPI transition.
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => Pending::Hide,
         _ => return,
-    }
+    };
+    queue_change(target, change);
+}
+
+fn queue_change(target: Target, change: Pending) {
+    PENDING.with(|pending| {
+        let slot = &pending[target as usize];
+        if !matches!(slot.get(), Pending::Destroy) {
+            slot.set(change);
+        }
+    });
     drain_pending();
 }
+
 fn drain_pending() {
     STATE.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
         };
-        let Some(backend) = state.as_mut() else {
-            PENDING_HIDE.with(|pending| pending.set(false));
-            PENDING_DESTROY.with(|pending| pending.set(false));
-            return;
-        };
-        if CLOSING.with(Cell::get) {
+        if CLOSING.with(Cell::get)
+            && let Some(backend) = state.as_mut()
+        {
             backend.begin_shutdown();
             return;
         }
-        if PENDING_DESTROY.with(|pending| pending.replace(false)) {
-            backend.layer.take();
-        }
-        if PENDING_HIDE.with(|pending| pending.replace(false))
-            && let Some(layer) = &backend.layer
-        {
-            checked("hide content backdrop", layer.root.SetOpacity(0.0));
-        }
+        PENDING.with(|pending| {
+            for (index, slot) in pending.iter().enumerate() {
+                let change = slot.replace(Pending::None);
+                let Some(backend) = state.as_mut() else {
+                    continue;
+                };
+                let layer = &mut backend.layers[index];
+                match change {
+                    Pending::Destroy => {
+                        layer.take();
+                    }
+                    Pending::Hide => {
+                        if let Some(layer) = layer {
+                            checked("hide content backdrop", layer.root.SetOpacity(0.0));
+                        }
+                    }
+                    Pending::None => {}
+                }
+            }
+        });
     });
 }
 
@@ -201,7 +231,8 @@ impl Drop for Apartment {
     }
 }
 struct Backend {
-    layer: Option<Layer>,
+    // Each HWND has its own layer. Hiding or clipping one must not touch the other.
+    layers: [Option<Layer>; LAYER_COUNT],
     compositor: Option<Compositor>,
     queue: Option<DispatcherQueue>,
     controller: Option<DispatcherQueueController>,
@@ -215,7 +246,7 @@ impl Backend {
             RoInitialize(RO_INIT_SINGLETHREADED)?;
         }
         let mut backend = Self {
-            layer: None,
+            layers: Default::default(),
             compositor: None,
             queue: None,
             controller: None,
@@ -241,31 +272,38 @@ impl Backend {
         backend.compositor = Some(Compositor::new()?);
         Ok(backend)
     }
-    fn apply(&mut self, geometry: Snapshot, clip: Clip, sigma: f32) -> Result<()> {
+    fn apply(
+        &mut self,
+        target: Target,
+        geometry: Snapshot,
+        clip: Clip,
+        sigma: f32,
+        radius: f32,
+    ) -> Result<()> {
         if self.closing {
             return Err("Composition is closing".into());
         }
         let compositor = self.compositor.as_ref().ok_or("Composition unavailable")?;
-        if self
-            .layer
+        let slot = &mut self.layers[target as usize];
+        if slot
             .as_ref()
             .is_some_and(|layer| layer.hwnd != geometry.hwnd)
         {
-            self.layer.take();
+            slot.take();
         }
-        if self.layer.is_none() {
-            self.layer = Some(
-                Layer::new(compositor, geometry, clip.clone(), sigma)
+        if slot.is_none() {
+            *slot = Some(
+                Layer::new(compositor, geometry, clip.clone(), sigma, radius)
                     .map_err(|error| error.to_string())?,
             );
         }
-        let layer = self.layer.as_mut().ok_or("Composition unavailable")?;
+        let layer = slot.as_mut().ok_or("Composition unavailable")?;
         layer
             .root
             .SetOpacity(0.0)
             .map_err(|error| error.to_string())?;
         layer
-            .update(compositor, clip, sigma)
+            .update(compositor, clip, sigma, radius)
             .map_err(|error| error.to_string())?;
         layer
             .root
@@ -277,7 +315,7 @@ impl Backend {
             return;
         }
         self.closing = true;
-        self.layer.take();
+        self.layers = Default::default();
         if let Some(compositor) = self.compositor.take() {
             checked("close compositor", compositor.Close());
         }
@@ -533,6 +571,7 @@ impl Layer {
         geometry: Snapshot,
         shape: Clip,
         sigma: f32,
+        radius: f32,
     ) -> WinResult<Self> {
         create_with_host_attribute(
             || {
@@ -546,7 +585,7 @@ impl Layer {
                     )
                 }
             },
-            || Self::create_visuals(compositor, geometry, shape, sigma),
+            || Self::create_visuals(compositor, geometry, shape, sigma, radius),
         )
     }
     fn create_visuals(
@@ -554,6 +593,7 @@ impl Layer {
         geometry: Snapshot,
         shape: Clip,
         sigma: f32,
+        radius: f32,
     ) -> WinResult<Self> {
         let sprite = compositor.CreateSpriteVisual()?;
         let root = match compositor.CreateContainerVisual() {
@@ -574,7 +614,7 @@ impl Layer {
         };
         layer.root.SetOpacity(0.0)?;
         layer.root.Children()?.InsertAtTop(&layer.sprite)?;
-        layer.update(compositor, shape, sigma)?;
+        layer.update(compositor, shape, sigma, radius)?;
         let interop: ICompositorDesktopInterop = compositor.cast()?;
         layer.target =
             Some(unsafe { interop.CreateDesktopWindowTarget(HWND(geometry.hwnd as _), false)? });
@@ -583,7 +623,13 @@ impl Layer {
         }
         Ok(layer)
     }
-    fn update(&mut self, compositor: &Compositor, shape: Clip, sigma: f32) -> WinResult<()> {
+    fn update(
+        &mut self,
+        compositor: &Compositor,
+        shape: Clip,
+        sigma: f32,
+        radius: f32,
+    ) -> WinResult<()> {
         if self.brush.sigma != Some(sigma) {
             let replacement = BrushResources::install(compositor, &self.sprite, sigma)?;
             self.brush = replacement;
@@ -591,16 +637,19 @@ impl Layer {
         if shape == self.shape && self.clip.is_some() {
             return Ok(());
         }
-        let zero = Vector2 { X: 0.0, Y: 0.0 };
+        let corner = Vector2 {
+            X: radius,
+            Y: radius,
+        };
         let clip = compositor.CreateRectangleClipWithSidesAndRadius(
             shape.x as f32,
             shape.y as f32,
             (shape.x + shape.content_width) as f32,
             (shape.y + shape.content_height) as f32,
-            zero,
-            zero,
-            zero,
-            zero,
+            corner,
+            corner,
+            corner,
+            corner,
         )?;
         self.root.SetClip(&clip)?;
         self.sprite.SetClip(&clip)?;
