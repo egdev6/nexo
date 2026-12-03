@@ -99,6 +99,61 @@ it.each([
   for (const link of links) expect(link.classList.contains('border-border-hairline-strong')).toBe(true);
 });
 
+it.each([
+  [{ key: ' ', code: 'Space', ctrlKey: true, altKey: true }, 'Ctrl+Alt+Space'],
+  [{ key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+K'],
+  [{ key: 'F2', code: 'F2', altKey: true }, 'Alt+F2'],
+  [{ key: 'k', code: 'KeyK', metaKey: true }, 'Super+K'],
+  [{ key: '+', code: 'Equal', shiftKey: true, ctrlKey: true }, 'Ctrl+Shift+Equal'],
+] as const)('records %j as the Tauri accelerator %s and shows one key per keycap', (event, shortcut) => {
+  const { onChange } = setup();
+  const panel = screen.getByRole('tabpanel', { name: 'General' });
+  const group = within(panel).getByRole('region', { name: 'Acciones rápidas' });
+  const generalHeading = within(panel).getByRole('heading', { level: 2, name: 'General' });
+  const quickActionsHeading = within(group).getByRole('heading', { level: 2, name: 'Acciones rápidas' });
+  const regionLabels = within(panel)
+    .getAllByRole('region')
+    .map((region) => region.getAttribute('aria-labelledby'));
+  expect(regionLabels).toEqual([generalHeading.id, quickActionsHeading.id]);
+  expect(within(group).getByText('Sin atajo')).toBeTruthy();
+  fireEvent.click(within(group).getByRole('button', { name: 'Grabar atajo' }));
+  expect(within(group).getByText('Pulsa la combinación…')).toBeTruthy();
+  expect(fireEvent.keyDown(within(group).getByRole('button', { name: 'Cancelar' }), event)).toBe(false);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...initial, quickActionsShortcut: shortcut });
+  expect(Array.from(group.querySelectorAll('kbd'), (key) => key.textContent)).toEqual(shortcut.split('+'));
+  expect(within(group).queryByText('Pulsa la combinación…')).toBeNull();
+  expect(within(group).queryByText('Sin atajo')).toBeNull();
+
+  fireEvent.click(within(group).getByRole('button', { name: 'Quitar' }));
+  expect(onChange.mock.calls).toEqual([[{ ...initial, quickActionsShortcut: shortcut }], [initial]]);
+  expect(within(group).getByText('Sin atajo')).toBeTruthy();
+  expect(group.querySelectorAll('kbd')).toHaveLength(0);
+});
+
+it('ignores modifier-only and unmodified input, and cancels recording without changing the shortcut', () => {
+  const { onChange } = setup();
+  const group = within(screen.getByRole('region', { name: 'Acciones rápidas' }));
+  fireEvent.click(group.getByRole('button', { name: 'Grabar atajo' }));
+  const cancel = group.getByRole('button', { name: 'Cancelar' });
+  for (const event of [
+    { key: 'Control', code: 'ControlLeft', ctrlKey: true },
+    { key: 'k', code: 'KeyK' },
+  ]) {
+    fireEvent.keyDown(cancel, event);
+    expect(group.getByText('Pulsa la combinación…')).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+  }
+  expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false);
+  expect(group.queryByText('Pulsa la combinación…')).toBeNull();
+  const record = group.getByRole('button', { name: 'Grabar atajo' });
+  fireEvent.keyDown(record, { key: 'F2', code: 'F2', altKey: true });
+  fireEvent.click(record);
+  fireEvent.click(group.getByRole('button', { name: 'Cancelar' }));
+  expect(group.queryByText('Pulsa la combinación…')).toBeNull();
+  expect(group.getByText('Sin atajo')).toBeTruthy();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it('switches the four settings sections with the keyboard and shows their content', async () => {
   setup();
   const general = screen.getByRole('tab', { name: 'General' });

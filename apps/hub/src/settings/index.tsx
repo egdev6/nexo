@@ -26,6 +26,7 @@ import { useExternalLinks } from '../apps/details';
 import type { SelfUpdate } from '../self-update';
 import { version as buildVersion } from '../../package.json';
 import { LocalManagement } from './local-management';
+import { QuickActionsSettings } from './quick-actions';
 import './settings.css';
 
 const languages = [
@@ -133,6 +134,12 @@ export function SettingsView({ settings, onChange, onClose, autostart, languageP
           </PanelBody>
         </Panel>
       </section>
+      <QuickActionsSettings
+        shortcut={settings.quickActionsShortcut}
+        mode={settings.quickActionsMode}
+        onShortcutChange={(shortcut) => update('quickActionsShortcut', shortcut)}
+        onModeChange={(mode) => update('quickActionsMode', mode)}
+      />
       <p className="settings__foot">{tr('settings.localFoot')}</p>
     </>
   );

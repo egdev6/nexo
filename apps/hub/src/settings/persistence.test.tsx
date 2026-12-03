@@ -31,6 +31,8 @@ const initial = {
   opacity: 85,
   blur: 24,
   firstRunComplete: false,
+  quickActionsShortcut: '',
+  quickActionsMode: 'press',
   sources: [official],
 };
 let stored: typeof initial;
@@ -90,7 +92,7 @@ beforeEach(() => {
       return;
     }
     if (command === 'backdrop_available') return false;
-    if (command === 'apply_saved_language') return;
+    if (command === 'apply_saved_language' || command === 'apply_quick_actions') return;
     if (command === 'quit_after_settings' || command === 'hub_only_exit') return;
     throw new Error(`unexpected command: ${command}`);
   });
@@ -122,6 +124,94 @@ it('hydrates before onboarding or news can act', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
   resolve({ settings: stored, state: 'missing' });
   expect(await screen.findByRole('button', { name: 'Continuar' })).toBeTruthy();
+});
+
+const applyCalls = () => bridge.invoke.mock.calls.filter(([command]) => command === 'apply_quick_actions');
+const saveCalls = () => bridge.invoke.mock.calls.filter(([command]) => command === 'save_settings');
+
+it.each([
+  ['', 'press'],
+  ['Alt+F2', 'hold'],
+])('applies the loaded quick-actions settings (%s, %s) before opening settings', async (shortcut, mode) => {
+  stored = { ...stored, firstRunComplete: true, quickActionsShortcut: shortcut, quickActionsMode: mode };
+  render(<App />);
+  expect(await screen.findByText('Instaladas')).toBeTruthy();
+  await waitFor(() => expect(applyCalls()).toEqual([['apply_quick_actions', { shortcut, mode }]]));
+  expect(saveCalls()).toEqual([]);
+});
+
+it('saves and applies just the changed shortcut or mode, and preserves them on other changes', async () => {
+  stored = { ...stored, firstRunComplete: true, showNewsOnOpen: false };
+  render(<App />);
+  await openSettings();
+  const panel = screen.getByRole('region', { name: 'Acciones rápidas' });
+  const group = within(panel).getByRole('radiogroup', { name: 'Modo' });
+  expect(within(panel).getByText('El atajo abre el widget; eliges con clic o teclado.')).toBeTruthy();
+  expect(within(panel).getByText('Mantén el atajo, apunta a una acción y suelta para ejecutarla.')).toBeTruthy();
+  expect(within(group).getByRole('radio', { name: 'Pulsar para abrir' }).getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(within(panel).getByRole('button', { name: 'Grabar atajo' }));
+  fireEvent.keyDown(within(panel).getByRole('button', { name: 'Cancelar' }), { key: 'F2', code: 'F2', altKey: true });
+  await waitFor(() => expect(applyCalls()).toHaveLength(2));
+  expect(applyCalls()[1]).toEqual(['apply_quick_actions', { shortcut: 'Alt+F2', mode: 'press' }]);
+  expect(saveCalls()[0]).toEqual(['save_settings', { patch: { quickActionsShortcut: 'Alt+F2' } }]);
+  expect(stored.quickActionsShortcut).toBe('Alt+F2');
+  expect(stored.quickActionsMode).toBe('press');
+
+  const hold = within(group).getByRole('radio', { name: 'Mantener y soltar' });
+  fireEvent.click(hold);
+  await waitFor(() => expect(applyCalls()).toHaveLength(3));
+  expect(applyCalls()[2]).toEqual(['apply_quick_actions', { shortcut: 'Alt+F2', mode: 'hold' }]);
+  expect(saveCalls()[1]).toEqual(['save_settings', { patch: { quickActionsMode: 'hold' } }]);
+  expect(stored.quickActionsMode).toBe('hold');
+  expect(hold.getAttribute('aria-checked')).toBe('true');
+
+  fireEvent.click(screen.getByRole('switch', { name: 'Mostrar novedades al abrir' }));
+  await waitFor(() => expect(stored.showNewsOnOpen).toBe(true));
+  expect(saveCalls()[2]).toEqual(['save_settings', { patch: { showNewsOnOpen: true } }]);
+  expect(applyCalls()).toHaveLength(3);
+  expect(stored.quickActionsShortcut).toBe('Alt+F2');
+  expect(stored.quickActionsMode).toBe('hold');
+
+  fireEvent.click(within(panel).getByRole('button', { name: 'Quitar' }));
+  await waitFor(() => expect(applyCalls()).toHaveLength(4));
+  expect(applyCalls()[3]).toEqual(['apply_quick_actions', { shortcut: '', mode: 'hold' }]);
+  expect(saveCalls()[3]).toEqual(['save_settings', { patch: { quickActionsShortcut: '' } }]);
+  expect(stored.quickActionsShortcut).toBe('');
+  expect(stored.quickActionsMode).toBe('hold');
+  expect(within(panel).getByText('Sin atajo')).toBeTruthy();
+});
+
+it.each([
+  ['nexo.quickActions.invalid', 'Ese atajo no es válido. Usa un modificador y una tecla.'],
+  ['nexo.quickActions.taken', 'Ese atajo ya lo usa otra aplicación. Elige otro.'],
+])('shows %s on startup and after an update without reverting the saved shortcut', async (code, message) => {
+  stored = { ...stored, firstRunComplete: true, showNewsOnOpen: false, quickActionsShortcut: 'Ctrl+Alt+Space' };
+  const normalInvoke = bridge.invoke.getMockImplementation();
+  if (!normalInvoke) throw new Error('Missing native mock');
+  bridge.invoke.mockImplementation(async (command: string, args?: { shortcut?: string }) => {
+    if (command === 'apply_quick_actions' && args?.shortcut) throw code;
+    return normalInvoke(command, args);
+  });
+  render(<App />);
+  await openSettings();
+  const panel = within(screen.getByRole('region', { name: 'Acciones rápidas' }));
+  expect((await panel.findByRole('alert')).textContent).toBe(message);
+  expect(stored.quickActionsShortcut).toBe('Ctrl+Alt+Space');
+
+  fireEvent.click(panel.getByRole('button', { name: 'Grabar atajo' }));
+  fireEvent.keyDown(panel.getByRole('button', { name: 'Cancelar' }), { key: 'F2', code: 'F2', altKey: true });
+  await waitFor(() => expect(applyCalls()).toHaveLength(2));
+  expect((await panel.findByRole('alert')).textContent).toBe(message);
+  expect(stored.quickActionsShortcut).toBe('Alt+F2');
+  expect(panel.getByText('F2').tagName).toBe('KBD');
+  expect(saveCalls()).toEqual([['save_settings', { patch: { quickActionsShortcut: 'Alt+F2' } }]]);
+
+  fireEvent.click(panel.getByRole('button', { name: 'Quitar' }));
+  await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
+  await waitFor(() => expect(applyCalls()).toHaveLength(3));
+  expect(applyCalls()[2]).toEqual(['apply_quick_actions', { shortcut: '', mode: 'press' }]);
+  expect(stored.quickActionsShortcut).toBe('');
+  expect(panel.getByText('Sin atajo')).toBeTruthy();
 });
 
 it('completes onboarding only after the language and flag are saved, with retry on failure', async () => {

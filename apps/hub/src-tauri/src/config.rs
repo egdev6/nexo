@@ -50,6 +50,10 @@ pub struct Settings {
     pub compact: bool,
     pub opacity: u8,
     pub blur: u8,
+    #[serde(default)]
+    pub quick_actions_shortcut: String,
+    #[serde(default = "default_quick_actions_mode")]
+    pub quick_actions_mode: String,
     pub first_run_complete: bool,
     pub sources: Vec<Source>,
     pub news_visit: Option<NewsVisit>,
@@ -67,6 +71,8 @@ impl Default for Settings {
             compact: false,
             opacity: 85,
             blur: 24,
+            quick_actions_shortcut: String::new(),
+            quick_actions_mode: default_quick_actions_mode(),
             first_run_complete: false,
             news_visit: None,
             local_apps: Vec::new(),
@@ -91,6 +97,10 @@ pub struct Patch {
     pub compact: Option<bool>,
     pub opacity: Option<i64>,
     pub blur: Option<i64>,
+    #[serde(deserialize_with = "string_patch")]
+    pub quick_actions_shortcut: Option<String>,
+    #[serde(deserialize_with = "string_patch")]
+    pub quick_actions_mode: Option<String>,
     pub first_run_complete: Option<bool>,
     pub sources: Option<Vec<Source>>,
     pub news_visit: Option<NewsVisit>,
@@ -114,6 +124,28 @@ pub struct Snapshot {
 
 pub struct Store {
     path: PathBuf,
+}
+
+fn string_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(value) => Some(value),
+        _ => None,
+    })
+}
+
+fn default_quick_actions_mode() -> String {
+    "press".into()
+}
+
+fn sanitize_shortcut(raw: &str) -> Option<String> {
+    let shortcut = raw.trim();
+    (shortcut.chars().count() <= 64).then(|| shortcut.to_owned())
+}
+
+fn sanitize_quick_actions_mode(raw: &str) -> Option<String> {
+    matches!(raw, "press" | "hold").then(|| raw.to_owned())
 }
 
 fn normalize_hex(raw: &str) -> Option<String> {
@@ -220,6 +252,21 @@ fn settings_from(map: &Map<String, Value>) -> Settings {
     if let Some(v) = map.get("sources") {
         settings.sources = sanitize_sources(v, settings.sources);
     }
+    // Additive preferences: absent values leave the shortcut disabled, so no migration is needed.
+    if let Some(v) = map
+        .get("quickActionsShortcut")
+        .and_then(Value::as_str)
+        .and_then(sanitize_shortcut)
+    {
+        settings.quick_actions_shortcut = v;
+    }
+    if let Some(v) = map
+        .get("quickActionsMode")
+        .and_then(Value::as_str)
+        .and_then(sanitize_quick_actions_mode)
+    {
+        settings.quick_actions_mode = v;
+    }
     let version = map.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version >= 2 {
         settings.news_visit = map
@@ -282,7 +329,7 @@ impl Store {
 
     fn patch_with<T>(
         &self,
-        patch: Patch,
+        mut patch: Patch,
         change_local: impl FnOnce(&mut Map<String, Value>, &Settings) -> Result<T, String>,
     ) -> Result<(Settings, T), String> {
         let mut map = match self.document() {
@@ -336,6 +383,17 @@ impl Store {
         change!(compact, "compact");
         change!(opacity, "opacity");
         change!(blur, "blur");
+        // Invalid shortcut edits must not overwrite previously saved values.
+        patch.quick_actions_shortcut = patch
+            .quick_actions_shortcut
+            .as_deref()
+            .and_then(sanitize_shortcut);
+        patch.quick_actions_mode = patch
+            .quick_actions_mode
+            .as_deref()
+            .and_then(sanitize_quick_actions_mode);
+        change!(quick_actions_shortcut, "quickActionsShortcut");
+        change!(quick_actions_mode, "quickActionsMode");
         change!(first_run_complete, "firstRunComplete");
         change!(sources, "sources");
         change!(news_visit, "newsVisit");
@@ -500,6 +558,23 @@ pub(crate) fn with_locked_store<T>(
 
 pub(crate) fn store_locale(store: &Store) -> crate::i18n::Locale {
     crate::i18n::Locale::from_language(&store.read().settings.language)
+}
+
+/// Saved quick-actions binding as (shortcut, mode); defaults when unreadable.
+pub(crate) fn store_quick_actions(store: &Store) -> (String, String) {
+    let settings = store.read().settings;
+    (settings.quick_actions_shortcut, settings.quick_actions_mode)
+}
+
+pub(crate) fn bootstrap_quick_actions(app: &AppHandle) -> (String, String) {
+    let lock = app.state::<ConfigLock>();
+    let Ok(_guard) = lock.0.lock() else {
+        return (String::new(), "press".into());
+    };
+    let Ok(directory) = app.path().app_config_dir() else {
+        return (String::new(), "press".into());
+    };
+    store_quick_actions(&Store::new(directory.join("config.json")))
 }
 
 pub(crate) fn bootstrap_locale(app: &AppHandle) -> crate::i18n::Locale {
