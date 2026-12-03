@@ -194,6 +194,13 @@ it('boots the widget for the quick-actions label and shows registry apps, status
   expect(native.invoke.mock.calls).toEqual([['quick_actions_apps']]);
 });
 
+it('draws only the accent beam around the center, without guide circles', async () => {
+  await widget();
+  expect(document.querySelector('.quick-actions-beam-tip')).not.toBeNull();
+  expect(document.querySelector('.quick-actions-track')).toBeNull();
+  expect(document.querySelector('.quick-actions-beam-base')).toBeNull();
+});
+
 it('orders included, enabled apps by settings and runs only live actions not disabled in settings', async () => {
   apps = [...apps, { ...antena, app: { ...antena.app, id: 'missing', name: 'No incluida' } }];
   available = [include(antena), include(pizarra), { ...include(recado), actions: [{ id: 'stale', label: 'Menú desactualizado' }] }, cadencia];

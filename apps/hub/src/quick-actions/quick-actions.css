@@ -15,7 +15,6 @@
 }
 
 .quick-actions-halo,
-.quick-actions-track,
 .quick-actions-core {
   position: absolute;
   inset: 50% auto auto 50%;
@@ -29,17 +28,15 @@
   background: radial-gradient(circle closest-side, transparent 22%, var(--color-surface-overlay) 62%, transparent);
 }
 
-.quick-actions-track {
-  inline-size: calc(2 * var(--qa-radius));
-  border: var(--border-width) solid var(--color-border-hairline-strong);
-  border-radius: var(--radius-full);
-}
-
 .quick-actions-core {
   z-index: 1;
   inline-size: min(calc(var(--space-24) + var(--space-2)), calc(17vmin / var(--qa-scale)));
   display: grid;
   place-items: center;
+  border-radius: var(--radius-full);
+  /* Quorb-style glass: translucent fill with backdrop blur behind the logo. */
+  background: var(--gradient-glass-card), var(--color-surface-overlay);
+  backdrop-filter: blur(var(--blur-glass)) saturate(150%);
 }
 
 .quick-actions-core img {
@@ -65,7 +62,6 @@
   transition: transform var(--duration-fast) var(--ease-out);
 }
 
-.quick-actions-beam-base { stroke: var(--color-border-hairline-strong); }
 .quick-actions-beam-tip { stroke: var(--hub-accent); }
 
 .quick-actions-wheel {
@@ -82,6 +78,8 @@
   display: grid;
   place-items: center;
   inline-size: var(--qa-tile-size);
+  block-size: var(--qa-tile-size);
+  aspect-ratio: 1;
   padding: var(--space-1);
   border: var(--border-width) solid var(--color-border-hairline-strong);
   border-radius: var(--radius-xl);
@@ -154,5 +152,6 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .quick-actions-halo { display: none; }
-  .quick-actions-tile { background: var(--color-surface-2); backdrop-filter: none; }
+  .quick-actions-tile,
+  .quick-actions-core { background: var(--color-surface-2); backdrop-filter: none; }
 }

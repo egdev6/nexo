@@ -215,12 +215,10 @@ export function QuickActions() {
   return (
     <div className="quick-actions" ref={stage} tabIndex={-1} lang={language} style={style}>
       <div className="quick-actions-halo" aria-hidden="true" />
-      <div className="quick-actions-track" aria-hidden="true" />
       <div className="quick-actions-core">
         <img src={nexoLogo} alt="Nexo" />
         {app && (
           <svg className="quick-actions-beam" style={angleStyle(angleOf(selected, apps.length))} viewBox="0 0 100 100" aria-hidden="true">
-            <circle className="quick-actions-beam-base" cx="50" cy="50" r="45" fill="none" strokeWidth="1" />
             <path className="quick-actions-beam-tip" d="M89 28 A45 45 0 0 1 89 72" fill="none" strokeWidth="4" strokeLinecap="round" />
           </svg>
         )}
