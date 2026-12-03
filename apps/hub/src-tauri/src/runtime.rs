@@ -11,6 +11,7 @@ use crate::{
     ipc::{
         Hub, NoticeDetail, NoticeFailure, NoticeOutcome, QuitOutcome, Snapshot, windows::Listener,
     },
+    quick_actions_menus::MenuCache,
     registry_presentation,
     tray::{self, Command},
 };
@@ -235,6 +236,31 @@ pub(crate) fn handle_menu(app: &AppHandle, id: &str) {
     }
 }
 
+fn start_menu_cache(app: &AppHandle, hub: &Hub) {
+    let directory = match app.path().app_config_dir() {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!("could not locate Nexo quick-action menu cache: {error}");
+            return;
+        }
+    };
+    hub.restore_menus(MenuCache::load(&directory));
+    let mut updates = hub.subscribe_menus();
+    tauri::async_runtime::spawn(async move {
+        while updates.changed().await.is_ok() {
+            let cache = updates.borrow_and_update().clone();
+            let directory = directory.clone();
+            let written = tauri::async_runtime::spawn_blocking(move || cache.write(&directory))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            if let Err(error) = written {
+                eprintln!("could not write Nexo quick-action menu cache: {error}");
+            }
+        }
+    });
+}
+
 pub(crate) fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let listener = match tauri::async_runtime::block_on(async { Listener::acquire() }) {
         Ok(listener) => listener,
@@ -247,6 +273,7 @@ pub(crate) fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let hub = app.state::<Hub>().inner().clone();
+    start_menu_cache(app, &hub);
     hub.require_presentation();
     let changes = hub.subscribe();
     let app_for_rebuild = app.clone();

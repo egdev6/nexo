@@ -177,6 +177,40 @@ pub(crate) async fn installed_apps(
     .map_err(|error| error.to_string())
 }
 
+#[cfg(windows)]
+pub(crate) fn quick_actions_catalog(
+    app: tauri::AppHandle,
+    hub: &crate::ipc::Hub,
+) -> Vec<crate::quick_actions_apps::CatalogApp> {
+    let Ok(catalog) = official_catalog(app) else {
+        return Vec::new();
+    };
+    let connected = hub
+        .snapshot()
+        .apps
+        .into_iter()
+        .map(|entry| entry.app.id)
+        .collect();
+    let observations = inspect(
+        &catalog,
+        &windows::CurrentUserRegistry,
+        &windows::SystemLauncher { hub, id: "" },
+        &crate::update_close::SystemProcessProbe,
+        &connected,
+    );
+    catalog
+        .apps
+        .into_iter()
+        .zip(observations)
+        .filter(|(_, observed)| observed.state == InstallState::Installed)
+        .map(|(app, observed)| crate::quick_actions_apps::CatalogApp {
+            id: app.id,
+            name: app.name,
+            launchable: observed.can_open,
+        })
+        .collect()
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OfficialCloseResult {

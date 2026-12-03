@@ -33,6 +33,10 @@ mod platform;
 mod position;
 mod quick_actions;
 #[cfg(any(windows, test))]
+mod quick_actions_apps;
+#[cfg(any(windows, test))]
+mod quick_actions_menus;
+#[cfg(any(windows, test))]
 mod registry_presentation;
 #[cfg(windows)]
 mod runtime;
@@ -767,6 +771,9 @@ pub fn run() {
             runtime::registry_snapshot,
             quick_actions::apply_quick_actions,
             quick_actions::hide_quick_actions,
+            quick_actions::open_quick_actions_settings,
+            quick_actions_apps::quick_actions_apps,
+            quick_actions_apps::launch_quick_actions_app,
             apps::show_connected_app,
             apps::installed_apps,
             apps::open_official_app,
@@ -813,6 +820,7 @@ pub fn run() {
             apply_saved_language,
             quick_actions::apply_quick_actions,
             quick_actions::hide_quick_actions,
+            quick_actions::open_quick_actions_settings,
             installed_apps,
             open_official_app,
             close_official_app

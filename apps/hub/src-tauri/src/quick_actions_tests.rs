@@ -24,6 +24,7 @@ fn centers_in_physical_pixels_on_the_cursor_monitor() {
             PhysicalPosition::new(-960.0, 620.0),
             LogicalSize::new(760.0, 520.0),
             1.5,
+            100,
         ),
         (
             PhysicalPosition::new(-1530, 230),
@@ -46,7 +47,13 @@ fn clamps_to_the_work_area_not_the_full_monitor() {
         ((-1.0, 1079.0), (-760, 560)),
     ] {
         assert_eq!(
-            widget_bounds(&area, PhysicalPosition::new(cursor.0, cursor.1), size, 1.0),
+            widget_bounds(
+                &area,
+                PhysicalPosition::new(cursor.0, cursor.1),
+                size,
+                1.0,
+                100,
+            ),
             (
                 PhysicalPosition::new(expected.0, expected.1),
                 PhysicalSize::new(760, 520)
@@ -66,7 +73,7 @@ fn fits_small_work_areas_and_falls_back_to_unit_scale() {
     let size = LogicalSize::new(760.0, 520.0);
     let cursor = PhysicalPosition::new(500.0, 260.0);
     assert_eq!(
-        widget_bounds(&area, cursor, size, 2.0),
+        widget_bounds(&area, cursor, size, 2.0, 100),
         (PhysicalPosition::new(100, -50), PhysicalSize::new(600, 400))
     );
     let area = WorkArea {
@@ -75,8 +82,65 @@ fn fits_small_work_areas_and_falls_back_to_unit_scale() {
         ..area
     };
     assert_eq!(
-        widget_bounds(&area, cursor, size, f64::NAN),
+        widget_bounds(&area, cursor, size, f64::NAN, 100),
         (PhysicalPosition::new(120, 0), PhysicalSize::new(760, 520))
+    );
+}
+
+#[test]
+fn quick_actions_geometry_combines_widget_scale_and_monitor_dpi_before_positioning() {
+    let area = WorkArea {
+        x: -1920,
+        y: 40,
+        width: 1920,
+        height: 1040,
+    };
+    let size = LogicalSize::new(760.0, 520.0);
+    assert_eq!(
+        widget_bounds(&area, PhysicalPosition::new(-960.0, 620.0), size, 1.5, 75),
+        (
+            PhysicalPosition::new(-1388, 328),
+            PhysicalSize::new(855, 585)
+        )
+    );
+    assert_eq!(
+        widget_bounds(&area, PhysicalPosition::new(-1.0, 1079.0), size, 1.25, 150),
+        (
+            PhysicalPosition::new(-1425, 105),
+            PhysicalSize::new(1425, 975)
+        )
+    );
+}
+
+#[test]
+fn quick_actions_opened_serializes_saved_preferences_and_preserves_order() {
+    let settings = config::Settings {
+        accent: "#123456".into(),
+        language: "en".into(),
+        quick_actions_scale: 85,
+        quick_actions_apps: vec![
+            config::QuickActionsApp {
+                id: "quorb".into(),
+                enabled: true,
+                disabled_actions: vec!["capture".into()],
+            },
+            config::QuickActionsApp {
+                id: "cadencia".into(),
+                enabled: false,
+                disabled_actions: vec![],
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(Opened::new(Mode::Hold, settings)).unwrap(),
+        serde_json::json!({
+            "mode": "hold", "accent": "#123456", "language": "en", "scale": 85,
+            "apps": [
+                {"id": "quorb", "enabled": true, "disabledActions": ["capture"]},
+                {"id": "cadencia", "enabled": false, "disabledActions": []}
+            ]
+        })
     );
 }
 
@@ -136,6 +200,20 @@ fn commands_are_scoped_to_the_window_that_uses_them() {
     ] {
         assert!(!allows_invoke(LABEL, command), "{command}");
         assert!(allows_invoke("main", command), "{command}");
+    }
+}
+
+#[test]
+fn quick_actions_new_commands_are_restricted_to_the_contract_labels() {
+    let cases = [
+        ("quick_actions_apps", true, true),
+        ("launch_quick_actions_app", false, true),
+        ("open_quick_actions_settings", false, true),
+    ];
+    for (command, main, widget) in cases {
+        for (label, allowed) in [("main", main), (LABEL, widget), ("other", false)] {
+            assert_eq!(allows_invoke(label, command), allowed, "{label}: {command}");
+        }
     }
 }
 

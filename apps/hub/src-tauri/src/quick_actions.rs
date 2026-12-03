@@ -96,14 +96,26 @@ pub(crate) fn authorize(expected: &str, label: &str) -> Result<(), &'static str>
 }
 
 fn allows_invoke(label: &str, command: &str) -> bool {
-    label != LABEL
-        || matches!(
-            command,
-            "registry_snapshot"
-                | "activate_connected_menu_item"
-                | "show_connected_app"
-                | "hide_quick_actions"
-        )
+    match command {
+        "quick_actions_apps" => matches!(label, "main" | LABEL),
+        "launch_quick_actions_app" | "open_quick_actions_settings" => label == LABEL,
+        _ => {
+            label != LABEL
+                || matches!(
+                    command,
+                    "registry_snapshot"
+                        | "activate_connected_menu_item"
+                        | "show_connected_app"
+                        | "hide_quick_actions"
+                )
+        }
+    }
+}
+
+pub(crate) fn authorize_invoke(label: &str, command: &str) -> Result<(), &'static str> {
+    allows_invoke(label, command)
+        .then_some(())
+        .ok_or(UNAUTHORIZED)
 }
 
 // Capabilities gate core/plugin IPC but not the hub's custom commands.
@@ -111,11 +123,11 @@ pub(crate) fn restrict_invokes(
     handle: impl Fn(Invoke) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if !allows_invoke(
+        if let Err(error) = authorize_invoke(
             invoke.message.webview_ref().window_ref().label(),
             invoke.message.command(),
         ) {
-            invoke.resolver.reject(UNAUTHORIZED);
+            invoke.resolver.reject(error);
             return true;
         }
         handle(invoke)
@@ -163,6 +175,19 @@ pub(crate) async fn apply_quick_actions(
 pub(crate) fn hide_quick_actions(window: WebviewWindow) -> Result<(), String> {
     authorize(LABEL, window.label())?;
     window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn open_quick_actions_settings(window: WebviewWindow) -> Result<(), String> {
+    hide_quick_actions(window.clone())?;
+    let app = window.app_handle();
+    crate::show_flyout(app).map_err(|error| error.to_string())?;
+    app.emit_to(
+        "main",
+        "open-settings",
+        serde_json::json!({"tab": "widget"}),
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn plugin() -> TauriPlugin<tauri::Wry> {
@@ -224,6 +249,27 @@ struct Opened {
     mode: Mode,
     accent: String,
     language: String,
+    scale: u8,
+    apps: Vec<config::QuickActionsApp>,
+}
+
+impl Opened {
+    fn new(mode: Mode, settings: config::Settings) -> Self {
+        Self {
+            mode,
+            accent: settings.accent,
+            language: settings.language,
+            scale: settings.quick_actions_scale,
+            apps: settings.quick_actions_apps,
+        }
+    }
+}
+
+pub(crate) fn saved_settings(app: &AppHandle) -> config::Settings {
+    app.get_webview_window("main")
+        .and_then(|main| config::get_settings(app.clone(), main, app.state()).ok())
+        .map(|snapshot| snapshot.settings)
+        .unwrap_or_default()
 }
 
 fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()> {
@@ -233,6 +279,7 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
     };
     let work = monitor.work_area();
     let config = window_config(app)?;
+    let payload = Opened::new(mode, saved_settings(app));
     let (position, size) = widget_bounds(
         &WorkArea {
             x: work.position.x,
@@ -243,6 +290,7 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
         cursor,
         LogicalSize::new(config.width, config.height),
         monitor.scale_factor(),
+        payload.scale,
     );
     // Move first so the destination monitor's DPI transition happens before
     // applying the final physical size. Windows can adjust the origin on a DPI change.
@@ -252,16 +300,6 @@ fn open(app: &AppHandle, window: &WebviewWindow, mode: Mode) -> tauri::Result<()
         window.set_position(position)?;
     }
 
-    let settings = app
-        .get_webview_window("main")
-        .and_then(|main| config::get_settings(app.clone(), main, app.state()).ok())
-        .map(|snapshot| snapshot.settings)
-        .unwrap_or_default();
-    let payload = Opened {
-        mode,
-        accent: settings.accent,
-        language: settings.language,
-    };
     window.show()?;
     let result = window
         .set_focus()
@@ -276,13 +314,15 @@ fn widget_bounds(
     area: &WorkArea,
     cursor: PhysicalPosition<f64>,
     size: LogicalSize<f64>,
-    scale: f64,
+    monitor_scale: f64,
+    percent: u8,
 ) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
+    let dpi = if monitor_scale.is_finite() && monitor_scale > 0.0 {
+        monitor_scale
     } else {
         1.0
     };
+    let scale = dpi * (f64::from(percent) / 100.0);
     let width = ((size.width * scale).round() as u32).max(1).min(area.width);
     let height = ((size.height * scale).round() as u32)
         .max(1)
