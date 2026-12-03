@@ -167,28 +167,38 @@
 
 .quick-actions-keys { white-space: nowrap; }
 
-/* Let the contents move, but never transform the measured backdrop shells on entry. */
-.quick-actions[data-motion="entering"] :is(.quick-actions-core, .quick-actions-panel) {
+/* Let the contents move, but never transform the measured backdrop shells on entry.
+   Values tuned in design/nexo-widget/05-animacion.html. */
+.quick-actions {
+  --qa-enter-ring-delay: 140ms;
+  --qa-enter-ring-duration: 260ms;
+  --qa-enter-panel-delay: 140ms;
+  --qa-enter-panel-duration: 240ms;
+}
+.quick-actions[data-motion="entering"] .quick-actions-core {
   animation: quick-actions-surface-enter var(--duration-fast) var(--ease-out) both;
+}
+.quick-actions[data-motion="entering"] .quick-actions-panel {
+  animation: quick-actions-surface-enter var(--qa-enter-panel-duration) var(--ease-out) var(--qa-enter-panel-delay) both;
 }
 .quick-actions[data-motion="entering"] .quick-actions-core-content {
   animation: quick-actions-core-enter var(--duration-fast) var(--ease-out) both;
 }
 .quick-actions[data-motion="entering"] .quick-actions-ring {
-  animation: quick-actions-ring-enter var(--duration-fast) var(--ease-out) var(--duration-press) both;
+  animation: quick-actions-ring-enter var(--qa-enter-ring-duration) var(--ease-out) var(--qa-enter-ring-delay) both;
 }
-.quick-actions[data-motion="closing"] { animation: quick-actions-exit var(--duration-fast) var(--ease-snappy) both; }
+.quick-actions[data-motion="closing"] { animation: quick-actions-exit var(--duration-fast) var(--ease-spring) both; }
 
 @keyframes quick-actions-surface-enter {
   from { opacity: 0; }
 }
 
 @keyframes quick-actions-core-enter {
-  from { transform: scale(0.88); }
+  from { transform: scale(0.8); }
 }
 
 @keyframes quick-actions-ring-enter {
-  from { opacity: 0; transform: scale(0.9) rotate(-5deg); }
+  from { opacity: 0; transform: scale(0.84) rotate(-25deg); }
 }
 
 @keyframes quick-actions-exit {
