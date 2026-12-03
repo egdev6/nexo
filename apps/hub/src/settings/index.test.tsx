@@ -35,6 +35,8 @@ const initial: HubSettings = {
   compact: false,
   opacity: 85,
   blur: 24,
+  quickActionsShortcut: '',
+  quickActionsMode: 'press',
 };
 
 function Harness({ onChange, onClose }: { onChange: (next: HubSettings) => void; onClose: () => void }) {

@@ -28,6 +28,8 @@ const initial: HubSettings = {
   compact: false,
   opacity: 85,
   blur: 24,
+  quickActionsShortcut: '',
+  quickActionsMode: 'press',
 };
 const colors = ['#ff0036', '#ff7a00', '#ffd400', '#22c55e', '#00c2ff', '#3b82f6', '#8b5cf6', '#ff3fb4'];
 

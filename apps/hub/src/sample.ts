@@ -74,4 +74,6 @@ export const defaultSettings: HubSettings = {
   compact: false,
   opacity: 85,
   blur: 24,
+  quickActionsShortcut: '',
+  quickActionsMode: 'press',
 };

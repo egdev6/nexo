@@ -62,7 +62,12 @@ export interface HubSettings {
   opacity: number;
   /** Panel background blur, 0-40 (px). */
   blur: number;
+  /** Global shortcut for the quick-actions widget as a Tauri accelerator; '' = none. */
+  quickActionsShortcut: string;
+  quickActionsMode: QuickActionsMode;
 }
+
+export type QuickActionsMode = 'press' | 'hold';
 
 // Stored descriptors refer to the official catalog only.
 export interface CatalogSource {

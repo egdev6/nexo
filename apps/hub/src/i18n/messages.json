@@ -169,7 +169,23 @@
       "startupReadError": "No se pudo leer el inicio con Windows: {error}",
       "startupMismatch": "El sistema no confirmó el cambio de inicio con Windows.",
       "startupConfirmError": "No se pudo confirmar el inicio con Windows: {error}",
-      "quitError": "No se pudo preparar la salida: {error}"
+      "quitError": "No se pudo preparar la salida: {error}",
+      "quickActions": "Acciones rápidas",
+      "quickActionsHint": "Abre las acciones de tus apps junto al cursor con un atajo de teclado.",
+      "shortcut": "Atajo",
+      "shortcutNone": "Sin atajo",
+      "shortcutRecord": "Grabar atajo",
+      "shortcutRecording": "Pulsa la combinación…",
+      "shortcutCancel": "Cancelar",
+      "shortcutClear": "Quitar",
+      "shortcutHint": "Usa al menos un modificador (Ctrl, Alt, Shift o Win) y una tecla.",
+      "shortcutTaken": "Ese atajo ya lo usa otra aplicación. Elige otro.",
+      "shortcutInvalid": "Ese atajo no es válido. Usa un modificador y una tecla.",
+      "mode": "Modo",
+      "modePress": "Pulsar para abrir",
+      "modePressHint": "El atajo abre el widget; eliges con clic o teclado.",
+      "modeHold": "Mantener y soltar",
+      "modeHoldHint": "Mantén el atajo, apunta a una acción y suelta para ejecutarla."
     },
     "localApps": {
       "heading": "Apps locales",
@@ -404,7 +420,19 @@
       "startupLogError": "No se pudo iniciar Nexo. Consulta el registro de arranque:\n{path}",
       "hubOnlyNotRequested": "No se ha solicitado una salida solo de Nexo",
       "refreshError": "Se guardó el idioma, pero no se pudo actualizar la bandeja: {error}",
-      "refreshRetry": "Reintentar actualización de bandeja"
+      "refreshRetry": "Reintentar actualización de bandeja",
+      "quickActionsTitle": "Acciones rápidas de Nexo"
+    },
+    "quickActions": {
+      "aria": "Acciones rápidas de Nexo",
+      "actionsOf": "Acciones de {app}",
+      "empty": "No hay apps conectadas",
+      "emptyHint": "Abre una app de la familia egdev para ver aquí sus acciones.",
+      "noActions": "Esta app no ofrece acciones.",
+      "open": "Abrir {app}",
+      "statusConnected": "Conectada",
+      "statusUnresponsive": "No responde",
+      "failed": "No se pudo enviar la acción. Puede que la app haya cambiado su menú."
     }
   },
   "en": {
@@ -577,7 +605,23 @@
       "startupReadError": "Could not read Windows startup: {error}",
       "startupMismatch": "The system did not confirm the Windows startup change.",
       "startupConfirmError": "Could not confirm Windows startup: {error}",
-      "quitError": "Could not prepare exit: {error}"
+      "quitError": "Could not prepare exit: {error}",
+      "quickActions": "Quick actions",
+      "quickActionsHint": "Open your apps’ actions next to the cursor with a keyboard shortcut.",
+      "shortcut": "Shortcut",
+      "shortcutNone": "No shortcut",
+      "shortcutRecord": "Record shortcut",
+      "shortcutRecording": "Press the keys…",
+      "shortcutCancel": "Cancel",
+      "shortcutClear": "Clear",
+      "shortcutHint": "Use at least one modifier (Ctrl, Alt, Shift or Win) and one key.",
+      "shortcutTaken": "Another app already uses that shortcut. Choose another one.",
+      "shortcutInvalid": "That shortcut is not valid. Use a modifier and a key.",
+      "mode": "Mode",
+      "modePress": "Press to open",
+      "modePressHint": "The shortcut opens the widget; choose with a click or the keyboard.",
+      "modeHold": "Hold and release",
+      "modeHoldHint": "Hold the shortcut, point at an action and release to run it."
     },
     "localApps": {
       "heading": "Local apps",
@@ -812,7 +856,19 @@
       "startupLogError": "Nexo could not start. See the startup log:\n{path}",
       "hubOnlyNotRequested": "Exit Nexo only was not requested",
       "refreshError": "Language saved, but the tray could not be updated: {error}",
-      "refreshRetry": "Retry tray update"
+      "refreshRetry": "Retry tray update",
+      "quickActionsTitle": "Nexo quick actions"
+    },
+    "quickActions": {
+      "aria": "Nexo quick actions",
+      "actionsOf": "{app} actions",
+      "empty": "No connected apps",
+      "emptyHint": "Open an egdev app to see its actions here.",
+      "noActions": "This app offers no actions.",
+      "open": "Open {app}",
+      "statusConnected": "Connected",
+      "statusUnresponsive": "Not responding",
+      "failed": "The action could not be sent. The app may have changed its menu."
     }
   }
 }
