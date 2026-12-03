@@ -37,6 +37,8 @@ mod quick_actions_apps;
 #[cfg(any(windows, test))]
 mod quick_actions_menus;
 #[cfg(any(windows, test))]
+mod quick_actions_pending;
+#[cfg(any(windows, test))]
 mod registry_presentation;
 #[cfg(windows)]
 mod runtime;
@@ -783,6 +785,7 @@ pub fn run() {
             quick_actions::open_quick_actions_settings,
             quick_actions_apps::quick_actions_apps,
             quick_actions_apps::launch_quick_actions_app,
+            quick_actions_apps::run_quick_action,
             apps::show_connected_app,
             apps::installed_apps,
             apps::open_official_app,
@@ -847,6 +850,13 @@ pub fn run() {
         .on_window_event(|window, event| {
             #[cfg(windows)]
             windows_backdrop::on_window_event(window, event);
+            #[cfg(windows)]
+            if window.label() == quick_actions::LABEL
+                && matches!(event, WindowEvent::Focused(false))
+                && quick_actions::skip_action_blur(window.app_handle())
+            {
+                return;
+            }
             let result = handle_window_event(
                 window.label(),
                 event,

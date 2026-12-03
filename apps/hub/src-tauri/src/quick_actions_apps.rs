@@ -179,27 +179,25 @@ pub(crate) async fn quick_actions_apps(
 }
 
 #[cfg(windows)]
-#[tauri::command]
-pub(crate) async fn launch_quick_actions_app(
-    window: WebviewWindow,
-    id: String,
-) -> Result<(), String> {
-    use crate::quick_actions::{LABEL, authorize};
-    const NOT_LAUNCHABLE: &str = "nexo.quickActions.notLaunchable";
-    const LAUNCH_FAILED: &str = "nexo.quickActions.launchFailed";
+const NOT_LAUNCHABLE: &str = "nexo.quickActions.notLaunchable";
+#[cfg(windows)]
+const LAUNCH_FAILED: &str = "nexo.quickActions.launchFailed";
 
-    authorize(LABEL, window.label())?;
-    let app = window.app_handle().clone();
-    let target = read_apps(app.clone(), false)
+#[cfg(windows)]
+async fn launch_target(app: &AppHandle, id: &str) -> Result<QuickActionsApp, String> {
+    read_apps(app.clone(), false)
         .await
         .map_err(|_| LAUNCH_FAILED)?
         .into_iter()
         .find(|app| app.id == id && app.launchable)
-        .ok_or(NOT_LAUNCHABLE)?;
+        .ok_or_else(|| NOT_LAUNCHABLE.into())
+}
 
+#[cfg(windows)]
+async fn launch(app: AppHandle, target: QuickActionsApp) -> Result<(), String> {
     match target.source {
         Source::Catalog => {
-            crate::apps::open_official_app(app.clone(), id, app.state(), app.state())
+            crate::apps::open_official_app(app.clone(), target.id, app.state(), app.state())
                 .await
                 .map(|_| ())
         }
@@ -213,6 +211,53 @@ pub(crate) async fn launch_quick_actions_app(
         Source::Connected => return Err(NOT_LAUNCHABLE.into()),
     }
     .map_err(|_| LAUNCH_FAILED.into())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) async fn launch_quick_actions_app(
+    window: WebviewWindow,
+    id: String,
+) -> Result<(), String> {
+    crate::quick_actions::authorize_invoke(window.label(), "launch_quick_actions_app")?;
+    let app = window.app_handle().clone();
+    let target = launch_target(&app, &id).await?;
+    launch(app, target).await
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) async fn run_quick_action(
+    window: WebviewWindow,
+    id: String,
+    item_id: String,
+    request_id: String,
+    generation: Option<u64>,
+    menu_revision: Option<u64>,
+) -> Result<(), String> {
+    use crate::{ipc::Hub, quick_actions_pending::WidgetAction};
+
+    crate::quick_actions::authorize_invoke(window.label(), "run_quick_action")?;
+    let requested_at = tokio::time::Instant::now();
+    let app = window.app_handle().clone();
+    if !crate::quick_actions::begin_action_feedback(&app, &request_id) {
+        return Err("nexo.quickActions.unavailable".into());
+    }
+    let hub = app.state::<Hub>().inner().clone();
+    let action = WidgetAction {
+        id,
+        item_id,
+        request_id,
+    };
+    if hub.send_quick_action(&action, generation.zip(menu_revision))? {
+        return Ok(());
+    }
+
+    let target = launch_target(&app, &action.id).await?;
+    if hub.defer_quick_action(action.clone(), requested_at)? && launch(app, target).await.is_err() {
+        hub.quick_action_launch_failed(&action);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

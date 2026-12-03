@@ -215,6 +215,7 @@ fn quick_actions_new_commands_are_restricted_to_the_contract_labels() {
         ("request_close_quick_actions", false, true),
         ("hide_quick_actions", false, true),
         ("launch_quick_actions_app", false, true),
+        ("run_quick_action", false, true),
         ("open_quick_actions_settings", false, true),
     ];
     for (command, main, widget) in cases {
@@ -222,6 +223,23 @@ fn quick_actions_new_commands_are_restricted_to_the_contract_labels() {
             assert_eq!(allows_invoke(label, command), allowed, "{label}: {command}");
         }
     }
+}
+
+#[test]
+fn action_feedback_survives_the_apps_focus_change_once_and_only_in_its_opening() {
+    let mut flow = CloseFlow::default();
+    let previous = flow.opened();
+    let generation = flow.opened();
+    assert!(!flow.begin_action_feedback(previous));
+    assert!(!flow.skip_action_blur());
+    assert!(flow.begin_action_feedback(generation));
+    assert!(flow.skip_action_blur());
+    assert!(!flow.skip_action_blur());
+
+    assert!(flow.begin_action_feedback(generation));
+    let next = flow.opened();
+    assert_ne!(generation, next);
+    assert!(!flow.skip_action_blur());
 }
 
 #[test]

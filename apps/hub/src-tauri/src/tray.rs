@@ -161,6 +161,8 @@ mod tests {
                 label: "Pausar".into(),
                 enabled: false,
                 checked: Some(true),
+                icon: None,
+                group: None,
             }],
             unified,
             responsive: true,

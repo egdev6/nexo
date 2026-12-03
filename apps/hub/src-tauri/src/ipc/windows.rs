@@ -224,13 +224,20 @@ mod tests {
             .await
             .unwrap();
         reader.read_line(&mut line).await.unwrap();
-        assert_eq!(decode(&line, 1).unwrap(), Message::Registered);
+        assert_eq!(
+            decode(&line, 1).unwrap(),
+            Message::Registered {
+                action_result: false
+            }
+        );
         line.clear();
         let items = vec![MenuItem {
             id: "capture".into(),
             label: "Capturar".into(),
             enabled: true,
             checked: None,
+            icon: None,
+            group: None,
         }];
         writer
             .write_all(

@@ -63,6 +63,8 @@ fn action(id: &str, label: &str) -> MenuItem {
         label: label.into(),
         enabled: true,
         checked: None,
+        icon: None,
+        group: None,
     }
 }
 

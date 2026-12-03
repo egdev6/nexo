@@ -261,6 +261,48 @@ fn start_menu_cache(app: &AppHandle, hub: &Hub) {
     });
 }
 
+fn start_action_events(app: &AppHandle, hub: &Hub) {
+    use crate::{quick_actions::LABEL, quick_actions_pending::ActionEvent};
+    use tokio::sync::broadcast::error::RecvError;
+
+    let app = app.clone();
+    let mut events = hub.subscribe_action_events();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let result = match events.recv().await {
+                Ok(ActionEvent::Delivered {
+                    action,
+                    expects_result,
+                }) => app.emit_to(
+                    LABEL,
+                    "quick-actions-delivered",
+                    serde_json::json!({
+                        "id": action.id, "itemId": action.item_id,
+                        "requestId": action.request_id, "expectsResult": expects_result,
+                    }),
+                ),
+                Ok(ActionEvent::Result(result)) => {
+                    app.emit_to(LABEL, "quick-actions-result", result)
+                }
+                Ok(ActionEvent::Expired(action)) => {
+                    app.emit_to(LABEL, "quick-actions-pending-expired", action)
+                }
+                Ok(ActionEvent::LaunchFailed(action)) => {
+                    app.emit_to(LABEL, "quick-actions-launch-failed", action)
+                }
+                Err(RecvError::Lagged(count)) => {
+                    eprintln!("missed {count} Nexo quick-action events");
+                    continue;
+                }
+                Err(RecvError::Closed) => return,
+            };
+            if let Err(error) = result {
+                eprintln!("could not send a quick-action update: {error}");
+            }
+        }
+    });
+}
+
 pub(crate) fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let listener = match tauri::async_runtime::block_on(async { Listener::acquire() }) {
         Ok(listener) => listener,
@@ -274,6 +316,7 @@ pub(crate) fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     };
     let hub = app.state::<Hub>().inner().clone();
     start_menu_cache(app, &hub);
+    start_action_events(app, &hub);
     hub.require_presentation();
     let changes = hub.subscribe();
     let app_for_rebuild = app.clone();
