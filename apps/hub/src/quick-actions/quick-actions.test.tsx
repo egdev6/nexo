@@ -88,19 +88,23 @@ let apps: RegistryApp[];
 let available: QuickActionsApp[] | undefined;
 let generation: number;
 let reducedMotion: boolean;
+let reducedTransparency: boolean;
 let nativeBackdrop: boolean;
 let backdropApplied: boolean;
+let pendingBackdrop: Promise<boolean> | undefined;
 
 beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
   generation = 0;
   reducedMotion = true;
+  reducedTransparency = false;
   nativeBackdrop = false;
   backdropApplied = true;
+  pendingBackdrop = undefined;
   vi.stubGlobal('matchMedia', (media: string) => ({
     media,
-    matches: media === '(prefers-reduced-motion: reduce)' && reducedMotion,
+    matches: (media === '(prefers-reduced-motion: reduce)' && reducedMotion) || (media === '(prefers-reduced-transparency: reduce)' && reducedTransparency),
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }));
@@ -108,7 +112,7 @@ beforeEach(() => {
   native.invoke.mockImplementation(async (command: string, args?: { generation: number }) => {
     if (command === 'quick_actions_apps') return available ?? apps.map(include);
     if (command === 'backdrop_available') return nativeBackdrop;
-    if (command === 'set_surface_clip') return backdropApplied;
+    if (command === 'set_surface_clip') return pendingBackdrop ?? backdropApplied;
     if (command === 'request_close_quick_actions' || command === 'open_quick_actions_settings') {
       sessions.get('quick-actions-closing')?.({ payload: { generation: args?.generation ?? generation } });
     }
@@ -279,12 +283,34 @@ it('does not render a glow around the ring', async () => {
   expect(wheel()).toBeTruthy();
 });
 
+it('enters with separate core and delayed ring groups, ending entry only when the ring arrives', async () => {
+  reducedMotion = false;
+  await widget();
+  const node = scene();
+  const core = node.querySelector('.quick-actions-core-content');
+  const ring = node.querySelector('.quick-actions-ring');
+  expect(node.dataset.motion).toBe('entering');
+  expect(core?.contains(screen.getByRole('img', { name: 'Nexo' }))).toBe(true);
+  expect(core?.contains(screen.getByRole('button', { name: 'Ajustes del widget' }))).toBe(true);
+  expect(core?.querySelector('.quick-actions-beam')).not.toBeNull();
+  expect(ring?.contains(wheel())).toBe(true);
+  expect(ring?.querySelector('.quick-actions-track')).not.toBeNull();
+  if (!core || !ring) throw new Error('Missing an entry animation group.');
+  animationEnd(core, 'quick-actions-core-enter');
+  animationEnd(node, 'quick-actions-enter');
+  expect(node.dataset.motion).toBe('entering');
+  animationEnd(ring, 'quick-actions-ring-enter');
+  expect(node.dataset.motion).toBe('open');
+  expect(commands()).toEqual([]);
+});
+
 it('plays an exit after a native close request and acknowledges only when the widget animation ends', async () => {
   reducedMotion = false;
   await widget();
   const node = scene();
-  expect(node.dataset.motion).toBe('entering');
-  animationEnd(node, 'quick-actions-enter');
+  const ring = node.querySelector('.quick-actions-ring');
+  if (!ring) throw new Error('Missing the entry animation group.');
+  animationEnd(ring, 'quick-actions-ring-enter');
   expect(node.dataset.motion).toBe('open');
   fireEvent.blur(window);
   expect(scene()).toBe(node);
@@ -354,6 +380,62 @@ function mockBackdropRects() {
 function backdropModes() {
   return ['.quick-actions-core', '.quick-actions-panel'].map((selector) => scene().querySelector<HTMLElement>(selector)?.dataset.backdrop);
 }
+
+it('requests the fixed clip during entry, keeping the fills transparent until the native tint is acknowledged', async () => {
+  nativeBackdrop = true;
+  reducedMotion = false;
+  vi.spyOn(window.screen, 'availWidth', 'get').mockReturnValue(1920);
+  vi.stubGlobal('screenX', 8);
+  mockBackdropRects();
+  let acknowledge: (applied: boolean) => void = () => {};
+  pendingBackdrop = new Promise((resolve) => {
+    acknowledge = resolve;
+  });
+  await widget({ opacity: 63, blur: 21 });
+  expect(scene().dataset.motion).toBe('entering');
+  expect(backdropModes()).toEqual(['pending', 'pending']);
+  expect(commands()[0]).toEqual([
+    'set_surface_clip',
+    {
+      clip: { width: 760, height: 520, x: 336, y: 216, contentWidth: 88, contentHeight: 88, panel: { x: 500, y: 180, width: 200, height: 160, radius: 16 } },
+      opacity: 63,
+      blur: 21,
+      generation,
+    },
+  ]);
+  await act(async () => acknowledge(true));
+  expect(scene().dataset.motion).toBe('entering');
+  expect(backdropModes()).toEqual(['native', 'native']);
+  expect(scene().style.getPropertyValue('--qa-opacity')).toBe('63%');
+});
+
+it('also tints the empty configuration popup after its rounded clip is acknowledged', async () => {
+  nativeBackdrop = true;
+  vi.spyOn(window.screen, 'availWidth', 'get').mockReturnValue(1920);
+  vi.stubGlobal('screenX', 8);
+  mockBackdropRects();
+  await widget({ apps: [], opacity: 63 });
+  expect(screen.getByRole('button', { name: 'Configurar el widget' })).toBeTruthy();
+  expect(commands().at(-1)).toEqual([
+    'set_surface_clip',
+    {
+      clip: { width: 760, height: 520, x: 336, y: 216, contentWidth: 88, contentHeight: 88, panel: { x: 500, y: 180, width: 200, height: 160, radius: 16 } },
+      opacity: 63,
+      blur: 24,
+      generation,
+    },
+  ]);
+  expect(backdropModes()).toEqual(['native', 'native']);
+});
+
+it('keeps opaque fills when reduced transparency disables the native clip', async () => {
+  nativeBackdrop = true;
+  reducedTransparency = true;
+  backdropApplied = false;
+  await widget({ opacity: 63 });
+  expect(commands().at(-1)).toEqual(['set_surface_clip', { clip: null, opacity: 63, blur: 24, generation }]);
+  expect(backdropModes()).toEqual(['opaque', 'opaque']);
+});
 
 it('clips desktop blur to the circle and rounded panel as selection, side, widget scale and DPI change', async () => {
   nativeBackdrop = true;

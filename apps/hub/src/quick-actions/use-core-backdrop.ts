@@ -40,20 +40,20 @@ function measure(stage: HTMLElement, core: HTMLElement, panel: HTMLElement | nul
   };
 }
 
-// Desktop visuals do not animate with the DOM. Only request them at rest.
+// Clip the stationary shells, not the contents that scale during entry.
 export function useCoreBackdrop(
   stage: RefObject<HTMLElement | null>,
   core: RefObject<HTMLElement | null>,
   panel: RefObject<HTMLElement | null>,
   glass: Glass | null,
-  selectedId: string | undefined,
+  panelKey: string | null | undefined,
 ) {
   const queue = useRef(Promise.resolve());
-  const [applied, setApplied] = useState<{ generation: number; panel: boolean } | null>(null);
+  const [applied, setApplied] = useState<{ generation: number; panelKey: typeof panelKey; core: boolean; panel: boolean } | null>(null);
   useLayoutEffect(() => {
     const surface = stage.current;
     const center = core.current;
-    const popup = selectedId ? panel.current : null;
+    const popup = panelKey === undefined ? null : panel.current;
     if (!glass || !surface || !center) return;
     const { blur, opacity, generation, scale } = glass;
     const transparency = window.matchMedia?.('(prefers-reduced-transparency: reduce)');
@@ -62,6 +62,9 @@ export function useCoreBackdrop(
     let cancelled = false;
     let queued = false;
 
+    const publish = (core: boolean, panel: boolean) => {
+      if (!cancelled) setApplied({ generation, panelKey, core, panel });
+    };
     const schedule = () => {
       if (queued) return;
       queued = true;
@@ -72,12 +75,10 @@ export function useCoreBackdrop(
         try {
           const clip = transparency?.matches ? null : measure(surface, center, popup, scale / 100);
           const ready = await invoke<boolean>('set_surface_clip', { clip, blur, opacity, generation });
-          if (!cancelled) setApplied(ready && clip ? { generation, panel: clip.panel !== null } : null);
+          publish(ready && clip !== null, ready && !!clip?.panel);
         } catch (error) {
-          if (!cancelled) {
-            setApplied(null);
-            console.warn('No se pudo aplicar el fondo del widget de Nexo.', error);
-          }
+          publish(false, false);
+          if (!cancelled) console.warn('No se pudo aplicar el fondo del widget de Nexo.', error);
         }
       });
     };
@@ -88,7 +89,11 @@ export function useCoreBackdrop(
       schedule();
     };
     void backdropAvailable().then((available) => {
-      if (!available || cancelled) return;
+      if (cancelled) return;
+      if (!available) {
+        publish(false, false);
+        return;
+      }
       if (typeof ResizeObserver !== 'undefined') {
         observer = new ResizeObserver(schedule);
         observer.observe(surface);
@@ -106,8 +111,13 @@ export function useCoreBackdrop(
       transparency?.removeEventListener('change', schedule);
       resolution?.removeEventListener('change', observeResolution);
     };
-  }, [stage, core, panel, glass, selectedId]);
+  }, [stage, core, panel, glass, panelKey]);
 
-  const ready = !!glass && applied?.generation === glass.generation;
-  return { core: ready, panel: ready && applied.panel };
+  if (!glass) return { core: 'opaque', panel: 'opaque' };
+  if (applied?.generation !== glass.generation) return { core: 'pending', panel: 'pending' };
+  if (!applied.core) return { core: 'opaque', panel: 'opaque' };
+  return {
+    core: 'native',
+    panel: applied.panelKey !== panelKey ? 'pending' : applied.panel ? 'native' : 'opaque',
+  };
 }

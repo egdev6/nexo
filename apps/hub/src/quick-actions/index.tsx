@@ -15,7 +15,6 @@ import {
   Spinner,
   Stack,
   StatusDot,
-  Surface,
   Text,
   VisuallyHidden,
 } from '@egdev/ui';
@@ -198,8 +197,9 @@ export function QuickActions() {
   const { opening, highlight, phase, motion, apps, launches, catalog } = view;
   const core = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const backdrop = useCoreBackdrop(stage, core, panel, motion === 'open' ? opening : null, app?.id);
   const hasApp = !!app;
+  const empty = !!opening && !hasApp && (catalog !== null || !opening.apps.some(({ enabled }) => enabled));
+  const backdrop = useCoreBackdrop(stage, core, panel, motion === 'closing' ? null : opening, app?.id ?? (empty ? null : undefined));
   useLayoutEffect(() => {
     if (opening) (hasApp ? wheel.current : stage.current)?.focus({ preventScroll: true });
   }, [opening, hasApp, stage, wheel]);
@@ -210,7 +210,6 @@ export function QuickActions() {
   const highlighted = highlight?.index;
   const launchPhase = app && launches.get(app.id)?.phase;
   const activeItem = app && highlighted !== undefined ? app.actions[highlighted] : undefined;
-  const empty = !app && (catalog !== null || !opening.apps.some(({ enabled }) => enabled));
   const emptyTitle = t(language, 'quickActions.emptyConfig');
   const settings = t(language, 'quickActions.settings');
   const announcement = activeItem?.label ?? (app ? `${app.name}, ${status(language, app, launchPhase)}` : empty ? emptyTitle : '');
@@ -227,92 +226,99 @@ export function QuickActions() {
       lang={language}
       style={style}
       onAnimationEnd={({ animationName, currentTarget, target }) => {
-        if (currentTarget !== target) return;
-        if (animationName === 'quick-actions-enter') finishMotion(generation, 'entering');
-        if (animationName === 'quick-actions-exit') finishMotion(generation, 'closing');
+        if (currentTarget === target && animationName === 'quick-actions-exit') finishMotion(generation, 'closing');
       }}
     >
-      <div className="quick-actions-track" aria-hidden="true" />
-      <div className="quick-actions-core" ref={core} data-backdrop={backdrop.core ? 'native' : 'opaque'}>
-        <img src={nexoLogo} alt="Nexo" />
-        {app && (
-          <svg className="quick-actions-beam" style={angleStyle(angleOf(selected, apps.length))} viewBox="0 0 100 100" aria-hidden="true">
-            <circle className="quick-actions-beam-base" cx="50" cy="50" r="45" fill="none" strokeWidth="1" />
-            <path className="quick-actions-beam-tip" d="M89 28 A45 45 0 0 1 89 72" fill="none" strokeWidth="4" strokeLinecap="round" />
-          </svg>
-        )}
-        <div className="quick-actions-gear">
-          <IconButton
-            type="button"
-            icon={<Icon name="settings" />}
-            label={settings}
-            title={settings}
-            size="md"
-            variant="outline"
-            onKeyDown={letButtonHandleEnter}
-            onClick={openSettings}
-          />
+      <div className="quick-actions-core" ref={core} data-backdrop={backdrop.core}>
+        <div className="quick-actions-core-content">
+          <img src={nexoLogo} alt="Nexo" />
+          {app && (
+            <svg className="quick-actions-beam" style={angleStyle(angleOf(selected, apps.length))} viewBox="0 0 100 100" aria-hidden="true">
+              <circle className="quick-actions-beam-base" cx="50" cy="50" r="45" fill="none" strokeWidth="1" />
+              <path className="quick-actions-beam-tip" d="M89 28 A45 45 0 0 1 89 72" fill="none" strokeWidth="4" strokeLinecap="round" />
+            </svg>
+          )}
+          <div className="quick-actions-gear">
+            <IconButton
+              type="button"
+              icon={<Icon name="settings" />}
+              label={settings}
+              title={settings}
+              size="md"
+              variant="outline"
+              onKeyDown={letButtonHandleEnter}
+              onClick={openSettings}
+            />
+          </div>
         </div>
       </div>
-      {app && (
-        <div
-          className="quick-actions-wheel"
-          ref={wheel}
-          role="menu"
-          tabIndex={0}
-          aria-label={t(language, 'quickActions.aria')}
-          aria-activedescendant={tileId(selected)}
-          onPointerMove={({ clientX, clientY }) => aim(clientX, clientY)}
-        >
-          {apps.map((entry, index) => {
-            const current = index === selected;
-            const hasActions = entry.actions.length > 0;
-            const entryLaunchPhase = launches.get(entry.id)?.phase;
-            const label = `${entry.name}, ${status(language, entry, entryLaunchPhase)}`;
-            return (
-              <div
-                className="quick-actions-tile"
-                key={entry.id}
-                role="presentation"
-                data-selected={current || undefined}
-                style={angleStyle(angleOf(index, apps.length))}
-              >
-                <IconButton
-                  id={tileId(index)}
-                  type="button"
-                  size="lg"
-                  variant="secondary"
-                  role="menuitem"
-                  tabIndex={-1}
-                  label={label}
-                  aria-label={label}
-                  title={label}
-                  icon={
-                    <svg className="quick-actions-monogram" viewBox="0 0 16 16" aria-hidden="true">
-                      <text x="8" y="8" textAnchor="middle" dominantBaseline="central">
-                        {monogram(entry)}
-                      </text>
-                    </svg>
-                  }
-                  aria-current={current || undefined}
-                  aria-haspopup={hasActions ? 'menu' : undefined}
-                  aria-expanded={hasActions ? current : undefined}
-                  aria-controls={current && hasActions ? listId : undefined}
-                  onClick={() => {
-                    selectApp(entry.id);
-                    wheel.current?.focus({ preventScroll: true });
-                    if (!entry.connection) launch(entry);
-                  }}
-                />
-                <span className="quick-actions-dot">
-                  <AppStatus app={entry} launchPhase={entryLaunchPhase} />
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className="quick-actions-panel" ref={panel} data-side={side} data-backdrop={hasApp ? (backdrop.panel ? 'native' : 'opaque') : undefined}>
+      <div
+        className="quick-actions-ring"
+        onAnimationEnd={({ animationName, currentTarget, target }) => {
+          if (currentTarget === target && animationName === 'quick-actions-ring-enter') finishMotion(generation, 'entering');
+        }}
+      >
+        <div className="quick-actions-track" aria-hidden="true" />
+        {app && (
+          <div
+            className="quick-actions-wheel"
+            ref={wheel}
+            role="menu"
+            tabIndex={0}
+            aria-label={t(language, 'quickActions.aria')}
+            aria-activedescendant={tileId(selected)}
+            onPointerMove={({ clientX, clientY }) => aim(clientX, clientY)}
+          >
+            {apps.map((entry, index) => {
+              const current = index === selected;
+              const hasActions = entry.actions.length > 0;
+              const entryLaunchPhase = launches.get(entry.id)?.phase;
+              const label = `${entry.name}, ${status(language, entry, entryLaunchPhase)}`;
+              return (
+                <div
+                  className="quick-actions-tile"
+                  key={entry.id}
+                  role="presentation"
+                  data-selected={current || undefined}
+                  style={angleStyle(angleOf(index, apps.length))}
+                >
+                  <IconButton
+                    id={tileId(index)}
+                    type="button"
+                    size="lg"
+                    variant="secondary"
+                    role="menuitem"
+                    tabIndex={-1}
+                    label={label}
+                    aria-label={label}
+                    title={label}
+                    icon={
+                      <svg className="quick-actions-monogram" viewBox="0 0 16 16" aria-hidden="true">
+                        <text x="8" y="8" textAnchor="middle" dominantBaseline="central">
+                          {monogram(entry)}
+                        </text>
+                      </svg>
+                    }
+                    aria-current={current || undefined}
+                    aria-haspopup={hasActions ? 'menu' : undefined}
+                    aria-expanded={hasActions ? current : undefined}
+                    aria-controls={current && hasActions ? listId : undefined}
+                    onClick={() => {
+                      selectApp(entry.id);
+                      wheel.current?.focus({ preventScroll: true });
+                      if (!entry.connection) launch(entry);
+                    }}
+                  />
+                  <span className="quick-actions-dot">
+                    <AppStatus app={entry} launchPhase={entryLaunchPhase} />
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <div className="quick-actions-panel" ref={panel} data-side={side} data-backdrop={hasApp || empty ? backdrop.panel : undefined}>
         {app ? (
           <AppActions
             app={app}
@@ -329,17 +335,15 @@ export function QuickActions() {
           />
         ) : (
           empty && (
-            <Surface tone="overlay" radius="xl">
-              <EmptyState
-                title={emptyTitle}
-                description={t(language, 'quickActions.emptyConfigHint')}
-                actions={
-                  <Button type="button" size="sm" variant="primary" labelWrap onClick={openSettings}>
-                    {t(language, 'quickActions.configure')}
-                  </Button>
-                }
-              />
-            </Surface>
+            <EmptyState
+              title={emptyTitle}
+              description={t(language, 'quickActions.emptyConfigHint')}
+              actions={
+                <Button type="button" size="sm" variant="primary" labelWrap onClick={openSettings}>
+                  {t(language, 'quickActions.configure')}
+                </Button>
+              }
+            />
           )
         )}
       </div>
