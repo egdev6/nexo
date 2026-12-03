@@ -2,6 +2,7 @@
 //! A synthetic v0 is the same flat object without `version` (or with version 0).
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 4;
+const MAX_QUICK_ACTIONS_ENTRIES: usize = 64;
+const MAX_QUICK_ACTIONS_ID_CHARS: usize = 128;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -40,6 +43,14 @@ pub struct LocalApp {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct QuickActionsApp {
+    pub id: String,
+    pub enabled: bool,
+    pub disabled_actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub language: String,
     pub start_with_windows: bool,
@@ -54,6 +65,10 @@ pub struct Settings {
     pub quick_actions_shortcut: String,
     #[serde(default = "default_quick_actions_mode")]
     pub quick_actions_mode: String,
+    #[serde(default = "default_quick_actions_scale")]
+    pub quick_actions_scale: u8,
+    #[serde(default)]
+    pub quick_actions_apps: Vec<QuickActionsApp>,
     pub first_run_complete: bool,
     pub sources: Vec<Source>,
     pub news_visit: Option<NewsVisit>,
@@ -73,6 +88,8 @@ impl Default for Settings {
             blur: 24,
             quick_actions_shortcut: String::new(),
             quick_actions_mode: default_quick_actions_mode(),
+            quick_actions_scale: default_quick_actions_scale(),
+            quick_actions_apps: Vec::new(),
             first_run_complete: false,
             news_visit: None,
             local_apps: Vec::new(),
@@ -101,6 +118,9 @@ pub struct Patch {
     pub quick_actions_shortcut: Option<String>,
     #[serde(deserialize_with = "string_patch")]
     pub quick_actions_mode: Option<String>,
+    pub quick_actions_scale: Option<f64>,
+    #[serde(deserialize_with = "quick_actions_apps_patch")]
+    pub quick_actions_apps: Option<Vec<QuickActionsApp>>,
     pub first_run_complete: Option<bool>,
     pub sources: Option<Vec<Source>>,
     pub news_visit: Option<NewsVisit>,
@@ -137,6 +157,53 @@ fn string_patch<'de, D: serde::Deserializer<'de>>(
 
 fn default_quick_actions_mode() -> String {
     "press".into()
+}
+
+fn default_quick_actions_scale() -> u8 {
+    100
+}
+
+fn sanitize_quick_actions_scale(raw: f64) -> u8 {
+    (raw.clamp(75.0, 150.0) / 5.0).round() as u8 * 5
+}
+
+fn quick_actions_id(value: &Value) -> Option<&str> {
+    let id = value.as_str()?;
+    (!id.trim().is_empty() && id.chars().count() <= MAX_QUICK_ACTIONS_ID_CHARS).then_some(id)
+}
+
+fn sanitize_quick_actions_apps(raw: &[Value]) -> Vec<QuickActionsApp> {
+    let mut ids = HashSet::new();
+    raw.iter()
+        .filter_map(|value| {
+            let id = quick_actions_id(value.get("id")?)?;
+            let enabled = value.get("enabled")?.as_bool()?;
+            let actions = value.get("disabledActions")?.as_array()?;
+            if !ids.insert(id) {
+                return None;
+            }
+            let mut action_ids = HashSet::new();
+            Some(QuickActionsApp {
+                id: id.into(),
+                enabled,
+                disabled_actions: actions
+                    .iter()
+                    .filter_map(quick_actions_id)
+                    .filter(|id| action_ids.insert(*id))
+                    .take(MAX_QUICK_ACTIONS_ENTRIES)
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .take(MAX_QUICK_ACTIONS_ENTRIES)
+        .collect()
+}
+
+fn quick_actions_apps_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<QuickActionsApp>>, D::Error> {
+    Option::<Vec<Value>>::deserialize(deserializer)
+        .map(|apps| apps.as_deref().map(sanitize_quick_actions_apps))
 }
 
 fn sanitize_shortcut(raw: &str) -> Option<String> {
@@ -252,7 +319,7 @@ fn settings_from(map: &Map<String, Value>) -> Settings {
     if let Some(v) = map.get("sources") {
         settings.sources = sanitize_sources(v, settings.sources);
     }
-    // Additive preferences: absent values leave the shortcut disabled, so no migration is needed.
+    // Additive widget preferences have defaults; no migration is needed.
     if let Some(v) = map
         .get("quickActionsShortcut")
         .and_then(Value::as_str)
@@ -266,6 +333,12 @@ fn settings_from(map: &Map<String, Value>) -> Settings {
         .and_then(sanitize_quick_actions_mode)
     {
         settings.quick_actions_mode = v;
+    }
+    if let Some(v) = map.get("quickActionsScale").and_then(Value::as_f64) {
+        settings.quick_actions_scale = sanitize_quick_actions_scale(v);
+    }
+    if let Some(v) = map.get("quickActionsApps").and_then(Value::as_array) {
+        settings.quick_actions_apps = sanitize_quick_actions_apps(v);
     }
     let version = map.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version >= 2 {
@@ -394,6 +467,8 @@ impl Store {
             .and_then(sanitize_quick_actions_mode);
         change!(quick_actions_shortcut, "quickActionsShortcut");
         change!(quick_actions_mode, "quickActionsMode");
+        change!(quick_actions_scale, "quickActionsScale");
+        change!(quick_actions_apps, "quickActionsApps");
         change!(first_run_complete, "firstRunComplete");
         change!(sources, "sources");
         change!(news_visit, "newsVisit");

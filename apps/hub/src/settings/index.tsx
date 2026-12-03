@@ -26,7 +26,7 @@ import { useExternalLinks } from '../apps/details';
 import type { SelfUpdate } from '../self-update';
 import { version as buildVersion } from '../../package.json';
 import { LocalManagement } from './local-management';
-import { QuickActionsSettings } from './quick-actions';
+import { WidgetSettings } from './widget';
 import './settings.css';
 
 const languages = [
@@ -53,7 +53,18 @@ function activateSwitchFromHint(event: MouseEvent<HTMLDivElement>) {
   if (descriptions.some((id) => control.ownerDocument.getElementById(id)?.contains(target))) control.click();
 }
 
-export function SettingsView({ settings, onChange, onClose, autostart, languagePending, selfUpdate }: SettingsViewProps & { selfUpdate?: SelfUpdate }) {
+const settingsTabs = ['general', 'appearance', 'widget', 'local-apps', 'about'] as const;
+export type SettingsTab = (typeof settingsTabs)[number];
+export const isSettingsTab = (value: unknown): value is SettingsTab => settingsTabs.some((tab) => tab === value);
+
+type Props = SettingsViewProps & {
+  selfUpdate?: SelfUpdate;
+  tab?: SettingsTab;
+  onTabChange?: (tab: SettingsTab) => void;
+  registryRevision?: number;
+};
+
+export function SettingsView({ settings, onChange, onClose, autostart, languagePending, selfUpdate, tab, onTabChange, registryRevision }: Props) {
   const locale = useLocale();
   const tr = (key: MessageKey, params?: Params) => t(locale, key, params);
   const id = useId();
@@ -134,12 +145,6 @@ export function SettingsView({ settings, onChange, onClose, autostart, languageP
           </PanelBody>
         </Panel>
       </section>
-      <QuickActionsSettings
-        shortcut={settings.quickActionsShortcut}
-        mode={settings.quickActionsMode}
-        onShortcutChange={(shortcut) => update('quickActionsShortcut', shortcut)}
-        onModeChange={(mode) => update('quickActionsMode', mode)}
-      />
       <p className="settings__foot">{tr('settings.localFoot')}</p>
     </>
   );
@@ -218,6 +223,7 @@ export function SettingsView({ settings, onChange, onClose, autostart, languageP
     </>
   );
 
+  const widget = <WidgetSettings settings={settings} update={update} registryRevision={registryRevision} />;
   const localApps = <LocalManagement accent={selected} />;
 
   const about = (
@@ -351,9 +357,14 @@ export function SettingsView({ settings, onChange, onClose, autostart, languageP
           variant="outline"
           fullWidth
           label={tr('settings.sections')}
+          value={tab}
+          onValueChange={(value) => {
+            if (isSettingsTab(value)) onTabChange?.(value);
+          }}
           items={[
             { value: 'general', label: tr('settings.general'), content: general },
             { value: 'appearance', label: tr('settings.appearance'), content: appearance },
+            { value: 'widget', label: tr('settings.widget'), content: widget },
             { value: 'local-apps', label: tr('localApps.heading'), content: localApps },
             { value: 'about', label: tr('settings.about'), content: about },
           ]}

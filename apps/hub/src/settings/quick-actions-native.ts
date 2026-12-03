@@ -10,7 +10,7 @@ let sequence = 0;
 let applying = Promise.resolve();
 
 // The main webview shares one native registration. Keep its failure visible even
-// when settings were loaded before the General pane mounted.
+// when settings were loaded before the Widget pane mounted.
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {

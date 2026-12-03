@@ -200,7 +200,7 @@ fn hide_local_apps_patch_round_trips_without_changing_other_data() {
 }
 
 #[test]
-fn quick_actions_default_to_no_shortcut_and_press_without_writing() {
+fn quick_actions_default_to_no_shortcut_press_default_scale_and_no_apps_without_writing() {
     use serde_json::json;
 
     let missing = Fixture::new();
@@ -209,6 +209,8 @@ fn quick_actions_default_to_no_shortcut_and_press_without_writing() {
     let settings = serde_json::to_value(snapshot.settings).unwrap();
     assert_eq!(settings["quickActionsShortcut"], "");
     assert_eq!(settings["quickActionsMode"], "press");
+    assert_eq!(settings["quickActionsScale"], 100);
+    assert_eq!(settings["quickActionsApps"], json!([]));
     assert!(!missing.path().exists());
 
     for version in 0..=4 {
@@ -220,10 +222,165 @@ fn quick_actions_default_to_no_shortcut_and_press_without_writing() {
         let settings = serde_json::to_value(snapshot.settings).unwrap();
         assert_eq!(settings["quickActionsShortcut"], "");
         assert_eq!(settings["quickActionsMode"], "press");
+        assert_eq!(settings["quickActionsScale"], 100);
+        assert_eq!(settings["quickActionsApps"], json!([]));
         assert_eq!(settings["language"], "en");
         assert_eq!(settings["compact"], true);
         assert_eq!(f.raw(), original);
     }
+}
+
+#[test]
+fn widget_preferences_round_trip_and_clear_without_changing_other_fields() {
+    use serde_json::{Value, json};
+
+    let f = Fixture::new();
+    let document = json!({
+        "version": 4,
+        "language": "en",
+        "compact": true,
+        "quickActionsShortcut": "Alt+F2",
+        "quickActionsMode": "hold",
+        "futureField": 42,
+        "localApps": [{"id": "local:1", "name": "Editor", "executable": "C:\\Editor.exe", "metadata": 1}]
+    });
+    f.write(&document.to_string());
+    let mut expected = serde_json::to_value(f.store.read().settings).unwrap();
+    let apps = json!([
+        {"id": "official", "enabled": true, "disabledActions": ["hide"]},
+        {"id": "local:1", "enabled": false, "disabledActions": []}
+    ]);
+    for (scale, apps) in [(125, apps), (100, json!([]))] {
+        let patch = serde_json::from_value(json!({
+            "quickActionsScale": scale,
+            "quickActionsApps": apps,
+        }))
+        .unwrap();
+        expected["quickActionsScale"] = json!(scale);
+        expected["quickActionsApps"] = apps;
+        let saved = f.store.patch(patch).unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap(), expected);
+        let reopened = Store::new(f.path()).read();
+        assert_eq!(reopened.state, FileState::Ready);
+        assert_eq!(reopened.settings, saved);
+        let raw: Value = serde_json::from_str(&f.raw()).unwrap();
+        assert_eq!(raw["quickActionsScale"], scale);
+        assert_eq!(raw["quickActionsApps"], expected["quickActionsApps"]);
+        assert_eq!(raw["version"], 4);
+        assert_eq!(raw["futureField"], document["futureField"]);
+        assert_eq!(raw["localApps"], document["localApps"]);
+    }
+}
+
+#[test]
+fn widget_scale_clamps_and_rounds_on_load_and_save() {
+    use serde_json::{Value, json};
+
+    let f = Fixture::new();
+    for (requested, expected) in [
+        (-100.0, 75),
+        (75.0, 75),
+        (77.49, 75),
+        (77.5, 80),
+        (102.0, 100),
+        (103.0, 105),
+        (148.0, 150),
+        (150.0, 150),
+        (10_000.0, 150),
+    ] {
+        let original = json!({"version": 4, "quickActionsScale": requested}).to_string();
+        f.write(&original);
+        let snapshot = f.store.read();
+        assert_eq!(snapshot.state, FileState::Ready);
+        assert_eq!(
+            serde_json::to_value(snapshot.settings).unwrap()["quickActionsScale"],
+            expected,
+            "loaded {requested}"
+        );
+        assert_eq!(f.raw(), original);
+        let patch = serde_json::from_value(json!({"quickActionsScale": requested})).unwrap();
+        let saved = f.store.patch(patch).unwrap();
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["quickActionsScale"],
+            expected,
+            "saved {requested}"
+        );
+        let raw: Value = serde_json::from_str(&f.raw()).unwrap();
+        assert_eq!(raw["quickActionsScale"], expected);
+    }
+}
+
+#[test]
+fn widget_apps_drop_invalid_and_duplicate_ids_and_keep_first_64_at_each_level() {
+    use serde_json::{Value, json};
+
+    let f = Fixture::new();
+    let longest = "é".repeat(128);
+    let oversized = "é".repeat(129);
+    let mut disabled = vec![
+        json!(null),
+        json!(""),
+        json!(oversized),
+        json!(longest),
+        json!(longest),
+    ];
+    disabled.extend((0..66).map(|i| json!(format!("action-{i}"))));
+    let mut expected_disabled = vec![json!(longest)];
+    expected_disabled.extend((0..63).map(|i| json!(format!("action-{i}"))));
+
+    let mut apps = vec![
+        json!(null),
+        json!({"id": "", "enabled": true, "disabledActions": []}),
+        json!({"id": oversized, "enabled": true, "disabledActions": []}),
+        json!({"id": longest, "enabled": "true", "disabledActions": []}),
+        json!({"id": "invalid-actions", "enabled": true, "disabledActions": {}}),
+        json!({"id": longest, "enabled": true, "disabledActions": disabled}),
+        json!({"id": longest, "enabled": false, "disabledActions": []}),
+    ];
+    let app = |i| json!({"id": format!("app-{i}"), "enabled": false, "disabledActions": []});
+    apps.extend((0..66).map(app));
+    let mut expected =
+        vec![json!({"id": longest, "enabled": true, "disabledActions": expected_disabled})];
+    expected.extend((0..63).map(app));
+    let expected = json!(expected);
+
+    let original = json!({"version": 4, "quickActionsApps": apps}).to_string();
+    f.write(&original);
+    let snapshot = f.store.read();
+    assert_eq!(snapshot.state, FileState::Ready);
+    assert_eq!(
+        serde_json::to_value(snapshot.settings).unwrap()["quickActionsApps"],
+        expected
+    );
+    assert_eq!(f.raw(), original);
+
+    let patch = serde_json::from_value(json!({"quickActionsApps": apps})).unwrap();
+    let saved = f.store.patch(patch).unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap()["quickActionsApps"],
+        expected
+    );
+    assert_eq!(Store::new(f.path()).read().settings, saved);
+    assert_eq!(
+        serde_json::from_str::<Value>(&f.raw()).unwrap()["quickActionsApps"],
+        expected
+    );
+}
+
+#[test]
+fn widget_patch_rejects_unknown_fields_before_saving() {
+    let f = Fixture::new();
+    let original = r#"{"version":4,"language":"en","quickActionsScale":125}"#;
+    f.write(original);
+    let reply = serde_json::from_str::<Patch>(r#"{"quickActionsApps":[],"quickActionsOrder":[]}"#);
+    assert!(
+        reply
+            .err()
+            .expect("patch must reject unknown keys")
+            .to_string()
+            .starts_with("unknown field `quickActionsOrder`")
+    );
+    assert_eq!(f.raw(), original);
 }
 
 #[test]
@@ -861,6 +1018,7 @@ fn v3_migration_removes_only_local_sources_and_bindings_on_save() {
                 "language":"en", "startWithWindows":true, "showNewsOnOpen":false,
                 "hideLocalApps":false, "accent":"#123456", "compact":true, "opacity":72, "blur":12,
                 "quickActionsShortcut":"", "quickActionsMode":"press", "firstRunComplete":true,
+                "quickActionsScale":100, "quickActionsApps":[],
                 "sources":[{"id":"official","label":"Official","kind":"official"}],
                 "newsVisit":{"lastVisitAt":"2026-05-31T12:00:00Z","seenKeys":["a:one"]},
                 "localApps":[{"id":"manual-1","name":"Editor","executable":"C:\\Apps\\editor.exe","icon":null}]
@@ -874,6 +1032,8 @@ fn v3_migration_removes_only_local_sources_and_bindings_on_save() {
         expected["hideLocalApps"] = json!(false);
         expected["quickActionsShortcut"] = json!("");
         expected["quickActionsMode"] = json!("press");
+        expected["quickActionsScale"] = json!(100);
+        expected["quickActionsApps"] = json!([]);
         expected["sources"] = json!([official]);
         expected.as_object_mut().unwrap().remove("localBindings");
         assert_eq!(f.raw(), serde_json::to_string_pretty(&expected).unwrap());

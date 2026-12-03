@@ -126,7 +126,7 @@ export function QuickActionsSettings({ shortcut, mode, onShortcutChange, onModeC
       <Panel variant="banded">
         <PanelHeader>
           <Heading level={2} variant="compact" foreground="default" id={id}>
-            {t(locale, 'settings.quickActions')}
+            {t(locale, 'settings.shortcutAndMode')}
           </Heading>
         </PanelHeader>
         <PanelBody>

@@ -66,12 +66,12 @@ it('uses only the back arrow to close settings', () => {
 });
 
 it.each([
-  ['es', ['General', 'Apariencia', 'Apps locales', 'Acerca de'], 'Añadir app'],
-  ['en', ['General', 'Appearance', 'Local apps', 'About'], 'Add app'],
+  ['es', ['General', 'Apariencia', 'Widget', 'Apps locales', 'Acerca de'], 'Añadir app'],
+  ['en', ['General', 'Appearance', 'Widget', 'Local apps', 'About'], 'Add app'],
 ] as const)('shows only local app management in the %s local apps tab', async (locale, labels, add) => {
   settings(locale);
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(labels);
-  select(labels[2]);
+  select(labels[3]);
   expect(await screen.findByText('Editor')).toBeTruthy();
   expect(screen.getByRole('button', { name: add })).toBeTruthy();
   expect(screen.queryByText('Private source')).toBeNull();

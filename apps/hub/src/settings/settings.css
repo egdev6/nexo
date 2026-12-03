@@ -23,6 +23,12 @@
 .settings__hint { margin: var(--space-2) 0 var(--space-3); }
 .settings__options > .settings__hint { margin: 0 0 var(--space-1); }
 .settings__foot { margin: var(--space-3) 0 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-1); color: var(--color-fg-secondary); font-size: var(--text-label-default); }
+.settings__widget-scale { display: grid; grid-template-columns: minmax(0, 1fr) var(--space-24); align-items: center; gap: var(--space-3); }
+.settings__widget-scale-ends { display: flex; justify-content: space-between; }
+.settings__widget-preview { display: grid; place-items: center; aspect-ratio: 1; }
+.settings__widget-ring { display: block; inline-size: var(--space-14); }
+.settings__widget-apps { list-style: none; margin: 0; padding: 0; }
+.settings__widget-apps > li { border-top: 1px solid var(--color-border-hairline); padding-block: var(--space-2); }
 .settings__version { font-family: var(--font-mono); }
 .settings__author-name { margin: 0 0 var(--space-3); }
 .settings__local-entry .settings__row > div:first-child { overflow-wrap: anywhere; }
