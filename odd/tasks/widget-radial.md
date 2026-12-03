@@ -27,7 +27,7 @@
 ### Assumptions (parent)
 - A1: Only apps connected over the hub IPC appear (registry snapshot); apps with no `menu` capability/items show "Esta app no ofrece acciones" and can still be opened if they have `show`. Unresponsive apps show the warning state. Closed apps are out of this cut (needs #75).
 - A2: Center customization (initials/image) and per-app visibility/order are personalization → out of this cut (S2); the center always shows the Nexo logo.
-- A3: The DS has no radial layout nor shortcut recorder: compose DS parts (Kbd, Button, StatusDot, RadioGroup, Field, Panel…) with tokens; open consumer requests for `RadialMenu` and `ShortcutRecorder` at close.
+- A3: The DS has no radial layout nor shortcut recorder: compose DS parts (Kbd, Button, StatusDot, RadioGroup, Field, Panel…) with tokens. Consumer requests filed: egdev6/egdev-design-system#685 (radial selection) and #686 (shortcut recording); no allowlist entries needed.
 
 ## Contracts (shared by T2-T4)
 - Settings (config.rs + model.ts): `quickActionsShortcut: string` (Tauri accelerator such as `Ctrl+Alt+Space`; `""` = none, default `""`, max 64 chars), `quickActionsMode: "press" | "hold"` (default `"press"`; invalid values ignored).
