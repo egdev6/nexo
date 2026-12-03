@@ -2,31 +2,88 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { activateConnectedMenuItem } from '../apps';
-import type { Language } from '../model';
-import { type RegistryApp, type RegistrySnapshot, subscribeRegistry } from '../shell/registry';
+import type { Language, QuickActionsApp, QuickActionsAppSetting, QuickActionsMode } from '../model';
+import { type RegistryApp, type RegistryItem, type RegistrySnapshot, subscribeRegistry } from '../shell/registry';
 
 interface Opened {
-  mode: 'press' | 'hold';
+  mode: QuickActionsMode;
   accent: string;
   language: Language;
+  scale: number;
+  apps: QuickActionsAppSetting[];
 }
 
+export interface WidgetApp {
+  id: string;
+  name: string;
+  connection: RegistryApp | undefined;
+  actions: RegistryItem[];
+}
+
+type LaunchFailure = 'connectFailed' | 'launchFailed';
+export type LaunchPhase = 'opening' | LaunchFailure;
+type LaunchState = { phase: 'opening'; timer: number } | { phase: LaunchFailure };
 type Side = 'left' | 'right';
 interface WidgetState {
   registry: RegistrySnapshot;
   opening: (Opened & { side: Side }) | null;
+  catalog: QuickActionsApp[] | null;
+  apps: WidgetApp[];
   appId: string | null;
+  launches: ReadonlyMap<string, LaunchState>;
   highlight: { index: number; pointer: boolean } | null;
   phase: 'ready' | 'pending' | 'failed';
 }
 
-const initial: WidgetState = { registry: { revision: -1, apps: [] }, opening: null, appId: null, highlight: null, phase: 'ready' };
+const initial: WidgetState = {
+  registry: { revision: -1, apps: [] },
+  opening: null,
+  catalog: null,
+  apps: [],
+  appId: null,
+  launches: new Map(),
+  highlight: null,
+  phase: 'ready',
+};
 const turn = 2 * Math.PI;
+const connectionTimeout = 20_000;
 
 export const angleOf = (index: number, count: number) => -Math.PI / 2 + (index * turn) / count;
-export const actionsOf = (app: RegistryApp) => (app.capabilities.includes('menu') ? app.menu : []);
 export const canShow = (app: RegistryApp) => app.responsive && app.capabilities.includes('show');
-const selectedApp = (state: WidgetState) => state.registry.apps.find(({ app }) => app.id === state.appId);
+const selectedApp = (state: WidgetState) => state.apps.find(({ id }) => id === state.appId);
+
+function reconcileApps(state: WidgetState, registry = state.registry, catalog = state.catalog): WidgetState {
+  const included = new Map(catalog?.map((app) => [app.id, app]));
+  const connected = new Map(registry.apps.map((app) => [app.app.id, app]));
+  const apps = (state.opening?.apps ?? []).flatMap(({ id, enabled, disabledActions }) => {
+    const listed = included.get(id);
+    if (!enabled || !listed) return [];
+    // The catalog controls membership, but only the live registry can supply actionable menus.
+    const connection = connected.get(id);
+    const actions = connection?.capabilities.includes('menu') ? connection.menu.filter(({ id: itemId }) => !disabledActions.includes(itemId)) : [];
+    return [{ id, name: connection?.app.name ?? listed.name, connection, actions }];
+  });
+  const previous = selectedApp(state)?.connection;
+  const app = apps.find(({ id }) => id === state.appId) ?? apps[0];
+  const highlight =
+    state.highlight &&
+    app?.connection?.responsive &&
+    previous?.app.id === app.id &&
+    previous.generation === app.connection.generation &&
+    previous.menu_revision === app.connection.menu_revision &&
+    app.actions[state.highlight.index]?.enabled
+      ? state.highlight
+      : null;
+  return { ...state, registry, catalog, apps, appId: app?.id ?? null, highlight };
+}
+
+function stopLaunch(launch: LaunchState | undefined) {
+  if (launch?.phase === 'opening') window.clearTimeout(launch.timer);
+}
+
+function stopLaunches(launches: ReadonlyMap<string, LaunchState>) {
+  for (const launch of launches.values()) stopLaunch(launch);
+}
 
 function panelSide(): Side {
   // Use browser coordinates so the widget only needs Tauri's event permissions.
@@ -50,7 +107,10 @@ export function useQuickActions() {
   }, []);
 
   const clearOpening = useCallback(() => {
-    if (current.current.opening) commit({ ...current.current, opening: null });
+    const state = current.current;
+    if (!state.opening) return;
+    stopLaunches(state.launches);
+    commit({ ...initial, registry: state.registry });
   }, [commit]);
 
   const dismiss = useCallback(() => {
@@ -78,33 +138,66 @@ export function useQuickActions() {
   );
 
   const run = useCallback(
-    (app: RegistryApp, index: number) => {
-      const item = actionsOf(app)[index];
-      if (selectedApp(current.current) !== app || !app.responsive || !item?.enabled) return;
-      void execute(() => activateConnectedMenuItem(app.app.id, app.generation, app.menu_revision, item.id));
+    (app: WidgetApp, index: number) => {
+      const { connection } = app;
+      const item = app.actions[index];
+      if (selectedApp(current.current) !== app || !connection?.responsive || !item?.enabled) return;
+      void execute(() => activateConnectedMenuItem(app.id, connection.generation, connection.menu_revision, item.id));
     },
     [execute],
   );
 
   const show = useCallback(
-    (app: RegistryApp) => {
-      if (selectedApp(current.current) !== app || !canShow(app)) return;
-      void execute(() => invoke<boolean | null>('show_connected_app', { id: app.app.id, generation: app.generation }));
+    (app: WidgetApp) => {
+      const { connection } = app;
+      if (selectedApp(current.current) !== app || !connection || !canShow(connection)) return;
+      void execute(() => invoke<boolean | null>('show_connected_app', { id: app.id, generation: connection.generation }));
     },
     [execute],
   );
 
+  const launch = useCallback(
+    (app: WidgetApp) => {
+      const state = current.current;
+      const { id } = app;
+      if (!state.opening || state.phase === 'pending' || selectedApp(state) !== app || app.connection || state.launches.get(id)?.phase === 'opening') return;
+      const fail = (phase: LaunchFailure) => {
+        const latest = current.current;
+        if (latest.launches.get(id) !== attempt) return;
+        stopLaunch(attempt);
+        commit({ ...latest, launches: new Map(latest.launches).set(id, { phase }) });
+      };
+      const attempt: LaunchState = { phase: 'opening', timer: window.setTimeout(() => fail('connectFailed'), connectionTimeout) };
+      commit({ ...state, launches: new Map(state.launches).set(id, attempt) });
+      wheel.current?.focus({ preventScroll: true });
+      void invoke('launch_quick_actions_app', { id }).catch(() => fail('launchFailed'));
+    },
+    [commit],
+  );
+
+  function openSettings() {
+    const { opening } = current.current;
+    if (!opening) return;
+    void invoke('open_quick_actions_settings').then(
+      () => {
+        // Native already hides the window. Don't hide or clear a subsequent opening.
+        if (current.current.opening === opening) clearOpening();
+      },
+      (error) => console.error('No se pudo abrir la configuración del widget de Nexo.', error),
+    );
+  }
+
   const selectApp = useCallback(
     (id: string) => {
       const state = current.current;
-      if (!state.opening || state.phase === 'pending' || state.appId === id || !state.registry.apps.some(({ app }) => app.id === id)) return;
+      if (!state.opening || state.phase === 'pending' || state.appId === id || !state.apps.some((app) => app.id === id)) return;
       commit({ ...state, appId: id, highlight: null });
     },
     [commit],
   );
 
   function aim(clientX: number, clientY: number) {
-    const { apps } = current.current.registry;
+    const { apps } = current.current;
     if (!apps.length) return;
     const x = clientX - window.innerWidth / 2;
     const y = clientY - window.innerHeight / 2;
@@ -113,13 +206,13 @@ export function useQuickActions() {
     if (distance < span * 0.06 || distance > span * 0.31) return;
     const angle = Math.atan2(y, x) + Math.PI / 2;
     const index = ((Math.round((angle * apps.length) / turn) % apps.length) + apps.length) % apps.length;
-    selectApp(apps[index].app.id);
+    selectApp(apps[index].id);
   }
 
-  function hover(app: RegistryApp, index: number, entering: boolean) {
+  function hover(app: WidgetApp, index: number, entering: boolean) {
     const state = current.current;
     if (!state.opening || state.phase === 'pending' || selectedApp(state) !== app) return;
-    if (entering && app.responsive && actionsOf(app)[index]?.enabled) {
+    if (entering && app.connection?.responsive && app.actions[index]?.enabled) {
       commit({ ...state, highlight: { index, pointer: true } });
     } else if (state.highlight?.pointer && state.highlight.index === index) {
       commit({ ...state, highlight: null });
@@ -129,6 +222,7 @@ export function useQuickActions() {
   useEffect(() => {
     if (!isTauri()) return;
     let mounted = true;
+    let lastCatalogRequest = 0;
     const stops: (() => void)[] = [];
     const watch = (pending: Promise<() => void>) => {
       void pending.then(
@@ -138,17 +232,31 @@ export function useQuickActions() {
         },
       );
     };
+
+    async function refreshApps() {
+      const { opening } = current.current;
+      if (!opening) return;
+      const request = ++lastCatalogRequest;
+      let catalog: QuickActionsApp[] | undefined;
+      try {
+        catalog = await invoke<QuickActionsApp[]>('quick_actions_apps');
+      } catch (error) {
+        if (mounted && current.current.opening === opening && request === lastCatalogRequest) {
+          console.error('No se pudo consultar la lista de apps del widget de Nexo.', error);
+        }
+      }
+      const state = current.current;
+      if (!mounted || state.opening !== opening || request !== lastCatalogRequest) return;
+      commit(reconcileApps(state, state.registry, catalog ?? state.catalog ?? []));
+    }
+
     watch(
       listen<Opened>('quick-actions-opened', ({ payload }) => {
         if (!mounted) return;
         const state = current.current;
-        commit({
-          ...state,
-          opening: { ...payload, side: panelSide() },
-          appId: state.registry.apps[0]?.app.id ?? null,
-          highlight: null,
-          phase: 'ready',
-        });
+        stopLaunches(state.launches);
+        commit({ ...initial, registry: state.registry, opening: { ...payload, side: panelSide() } });
+        void refreshApps();
       }),
     );
     watch(
@@ -164,18 +272,13 @@ export function useQuickActions() {
       subscribeRegistry((registry) => {
         const state = current.current;
         if (!mounted || registry.revision < state.registry.revision) return;
-        const previous = selectedApp(state);
-        const app = registry.apps.find(({ app }) => app.id === state.appId) ?? registry.apps[0];
-        const highlight =
-          app?.responsive &&
-          app.app.id === previous?.app.id &&
-          app.generation === previous.generation &&
-          app.menu_revision === previous.menu_revision &&
-          state.highlight &&
-          actionsOf(app)[state.highlight.index]?.enabled
-            ? state.highlight
-            : null;
-        commit({ ...state, registry, appId: app?.app.id ?? null, highlight });
+        const launches = new Map(state.launches);
+        for (const { app } of registry.apps) {
+          stopLaunch(launches.get(app.id));
+          launches.delete(app.id);
+        }
+        commit(reconcileApps({ ...state, launches }, registry));
+        void refreshApps();
       }),
     );
 
@@ -189,19 +292,19 @@ export function useQuickActions() {
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey || state.phase === 'pending') return;
-      const { apps } = state.registry;
+      const { apps } = state;
       const app = selectedApp(state);
       if (!app) return;
 
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
         event.preventDefault();
         const index = (apps.indexOf(app) + (key === 'ArrowRight' ? 1 : -1) + apps.length) % apps.length;
-        selectApp(apps[index].app.id);
+        selectApp(apps[index].id);
         wheel.current?.focus({ preventScroll: true });
       } else if (key === 'ArrowUp' || key === 'ArrowDown') {
         event.preventDefault();
-        if (!app.responsive) return;
-        const indices = actionsOf(app).flatMap((item, index) => (item.enabled ? [index] : []));
+        if (!app.connection?.responsive) return;
+        const indices = app.actions.flatMap((item, index) => (item.enabled ? [index] : []));
         if (!indices.length) return;
         const at = state.highlight ? indices.indexOf(state.highlight.index) : -1;
         const index = indices[at < 0 ? 0 : (at + (key === 'ArrowDown' ? 1 : -1) + indices.length) % indices.length];
@@ -212,6 +315,7 @@ export function useQuickActions() {
         event.preventDefault();
         if (event.repeat) return;
         if (key !== 'Enter') run(app, Number(key) - 1);
+        else if (!app.connection) launch(app);
         else if (event.shiftKey) show(app);
         else if (state.highlight) run(app, state.highlight.index);
       }
@@ -227,13 +331,14 @@ export function useQuickActions() {
     window.addEventListener('blur', clearOpening);
     return () => {
       mounted = false;
-      current.current = { ...current.current, opening: null };
+      stopLaunches(current.current.launches);
+      current.current = { ...initial, registry: current.current.registry };
       for (const stop of stops) stop();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', onClick);
       window.removeEventListener('blur', clearOpening);
     };
-  }, [clearOpening, commit, dismiss, run, selectApp, show]);
+  }, [clearOpening, commit, dismiss, launch, run, selectApp, show]);
 
-  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show };
+  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings };
 }

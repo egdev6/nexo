@@ -1,9 +1,15 @@
 .quick-actions {
-  --qa-radius: min(calc(var(--space-24) + var(--space-12)), 22vmin);
+  --qa-scale: 1;
+  --qa-radius: min(calc(var(--space-24) + var(--space-12)), calc(22vmin / var(--qa-scale)));
   --qa-tile-size: var(--space-20);
   --qa-panel-offset: calc(var(--qa-radius) + var(--qa-tile-size) / 2 + var(--space-4));
   position: fixed;
-  inset: 0;
+  /* Native scales the viewport; use unscaled layout dimensions before scaling the art. */
+  inset: 0 auto auto 0;
+  inline-size: calc(100% / var(--qa-scale));
+  block-size: calc(100% / var(--qa-scale));
+  scale: var(--qa-scale);
+  transform-origin: top left;
   isolation: isolate;
   outline: none;
 }
@@ -30,7 +36,8 @@
 }
 
 .quick-actions-core {
-  inline-size: min(calc(var(--space-24) + var(--space-2)), 17vmin);
+  z-index: 1;
+  inline-size: min(calc(var(--space-24) + var(--space-2)), calc(17vmin / var(--qa-scale)));
   display: grid;
   place-items: center;
 }
@@ -38,6 +45,14 @@
 .quick-actions-core img {
   inline-size: 46%;
   display: block;
+}
+
+.quick-actions-gear {
+  position: absolute;
+  inset: 100% auto auto 50%;
+  translate: -50% -50%;
+  display: grid;
+  pointer-events: auto;
 }
 
 .quick-actions-beam {
@@ -111,7 +126,7 @@
 .quick-actions-list {
   display: grid;
   gap: var(--space-1);
-  max-block-size: 40dvh;
+  max-block-size: calc(40dvh / var(--qa-scale));
   overflow-y: auto;
   overscroll-behavior: contain;
 }

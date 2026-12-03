@@ -4,53 +4,89 @@ import {
   Cluster,
   EmptyState,
   Heading,
+  Icon,
+  IconButton,
   Kbd,
   Notice,
   Panel,
   PanelBody,
   PanelFooter,
   PanelHeader,
+  Spinner,
   Stack,
   StatusDot,
   Surface,
   Text,
   VisuallyHidden,
 } from '@egdev/ui';
-import { type CSSProperties, type Ref, useLayoutEffect } from 'react';
+import { type CSSProperties, type KeyboardEvent, type Ref, useLayoutEffect } from 'react';
 import nexoLogo from '../../src-tauri/app-icon.svg';
 import { t } from '../i18n';
 import type { Language } from '../model';
 import { accentVariables } from '../settings/palette';
-import type { RegistryApp } from '../shell/registry';
-import { actionsOf, angleOf, canShow, useQuickActions } from './use-quick-actions';
+import { angleOf, canShow, type LaunchPhase, useQuickActions, type WidgetApp } from './use-quick-actions';
 import './quick-actions.css';
 
 const listId = 'quick-actions-items';
 const tileId = (index: number) => `quick-actions-app-${index}`;
 const itemId = (index: number) => `quick-actions-item-${index}`;
 const angleStyle = (angle: number) => ({ '--qa-angle': `${angle}rad` }) as CSSProperties;
-const monogram = (app: RegistryApp) => app.app.name.trim().charAt(0).toUpperCase();
-const status = (language: Language, app: RegistryApp) => t(language, app.responsive ? 'quickActions.statusConnected' : 'quickActions.statusUnresponsive');
+const monogram = (app: WidgetApp) => app.name.trim().charAt(0).toUpperCase();
 
-function AppStatus({ app }: { app: RegistryApp }) {
-  return <StatusDot state={app.responsive ? 'running' : 'warning'} />;
+function status(language: Language, app: WidgetApp, launchPhase?: LaunchPhase) {
+  if (app.connection) return t(language, app.connection.responsive ? 'quickActions.statusConnected' : 'quickActions.statusUnresponsive');
+  if (launchPhase === 'opening') return t(language, 'quickActions.opening', { app: app.name });
+  return t(language, 'quickActions.statusClosed');
+}
+
+function AppStatus({ app, launchPhase }: { app: WidgetApp; launchPhase?: LaunchPhase }) {
+  if (!app.connection) return <StatusDot state={launchPhase === 'opening' ? 'warning' : 'stopped'} />;
+  return <StatusDot state={app.connection.responsive ? 'running' : 'warning'} />;
+}
+
+function letButtonHandleEnter(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key === 'Enter' && !event.shiftKey) event.stopPropagation();
+}
+
+function ClosedAppMessage({ language, name, launchPhase }: { language: Language; name: string; launchPhase?: LaunchPhase }) {
+  if (launchPhase === 'opening') {
+    return (
+      <Cluster gap={2} alignItems="center">
+        <div role="progressbar" aria-label={t(language, 'quickActions.opening', { app: name })}>
+          <Spinner />
+        </div>
+        <Text variant="body" foreground="secondary">
+          {t(language, 'quickActions.openingHint')}
+        </Text>
+      </Cluster>
+    );
+  }
+  if (launchPhase) {
+    return <Notice tone="danger" size="sm" summary={t(language, `quickActions.${launchPhase}`, { app: name })} />;
+  }
+  return (
+    <Text variant="body" foreground="secondary">
+      {t(language, 'quickActions.closedHint')}
+    </Text>
+  );
 }
 
 interface AppActionsProps {
-  app: RegistryApp;
+  app: WidgetApp;
   language: Language;
   list: Ref<HTMLDivElement>;
   highlighted: number | undefined;
   failed: boolean;
   pending: boolean;
-  onHover: (app: RegistryApp, index: number, entering: boolean) => void;
-  onRun: (app: RegistryApp, index: number) => void;
-  onShow: (app: RegistryApp) => void;
+  launchPhase: LaunchPhase | undefined;
+  onHover: (app: WidgetApp, index: number, entering: boolean) => void;
+  onRun: (app: WidgetApp, index: number) => void;
+  onShow: (app: WidgetApp) => void;
+  onLaunch: (app: WidgetApp) => void;
 }
 
-function AppActions({ app, language, list, highlighted, failed, pending, onHover, onRun, onShow }: AppActionsProps) {
-  const name = app.app.name;
-  const items = actionsOf(app);
+function AppActions({ app, language, list, highlighted, failed, pending, launchPhase, onHover, onRun, onShow, onLaunch }: AppActionsProps) {
+  const { name, connection, actions: items } = app;
   const open = t(language, 'quickActions.open', { app: name });
   return (
     <Panel tone="overlay">
@@ -62,17 +98,19 @@ function AppActions({ app, language, list, highlighted, failed, pending, onHover
               {name}
             </Heading>
             <Cluster alignItems="center" gap={1}>
-              <AppStatus app={app} />
+              <AppStatus app={app} launchPhase={launchPhase} />
               <Text asChild variant="body" foreground="secondary">
-                <span>{status(language, app)}</span>
+                <span>{status(language, app, launchPhase)}</span>
               </Text>
             </Cluster>
           </Stack>
         </Cluster>
       </PanelHeader>
       <PanelBody>
-        {failed && <Notice tone="danger" size="sm" summary={t(language, 'quickActions.failed')} />}
-        {items.length ? (
+        {failed && connection && <Notice tone="danger" size="sm" summary={t(language, 'quickActions.failed')} />}
+        {!connection ? (
+          <ClosedAppMessage language={language} name={name} launchPhase={launchPhase} />
+        ) : items.length ? (
           <div
             className="quick-actions-list"
             id={listId}
@@ -99,7 +137,7 @@ function AppActions({ app, language, list, highlighted, failed, pending, onHover
                   labelWrap
                   aria-label={item.label}
                   aria-current={index === highlighted || undefined}
-                  disabled={!app.responsive || !item.enabled || pending}
+                  disabled={!connection.responsive || !item.enabled || pending}
                   aria-keyshortcuts={shortcut}
                   onPointerEnter={() => onHover(app, index, true)}
                   onPointerLeave={() => onHover(app, index, false)}
@@ -123,7 +161,7 @@ function AppActions({ app, language, list, highlighted, failed, pending, onHover
           </Text>
         )}
       </PanelBody>
-      {app.capabilities.includes('show') && (
+      {connection?.capabilities.includes('show') && (
         <PanelFooter>
           <Button
             type="button"
@@ -132,10 +170,8 @@ function AppActions({ app, language, list, highlighted, failed, pending, onHover
             labelWrap
             aria-label={open}
             aria-keyshortcuts="Shift+Enter"
-            disabled={!canShow(app) || pending}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) event.stopPropagation();
-            }}
+            disabled={!canShow(connection) || pending}
+            onKeyDown={letButtonHandleEnter}
             onClick={() => onShow(app)}
           >
             {open} ·{' '}
@@ -145,30 +181,41 @@ function AppActions({ app, language, list, highlighted, failed, pending, onHover
           </Button>
         </PanelFooter>
       )}
+      {!connection && launchPhase !== 'opening' && (
+        <PanelFooter>
+          <Button type="button" size="sm" variant="primary" labelWrap aria-keyshortcuts="Enter" onKeyDown={letButtonHandleEnter} onClick={() => onLaunch(app)}>
+            {launchPhase === 'connectFailed' ? t(language, 'quickActions.retry') : open}
+          </Button>
+        </PanelFooter>
+      )}
     </Panel>
   );
 }
 
 export function QuickActions() {
-  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show } = useQuickActions();
-  const { opening, highlight, phase } = view;
-  const { apps } = view.registry;
+  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings } = useQuickActions();
+  const { opening, highlight, phase, apps, launches, catalog } = view;
   const hasApp = !!app;
   useLayoutEffect(() => {
     if (opening) (hasApp ? wheel.current : stage.current)?.focus({ preventScroll: true });
   }, [opening, hasApp, stage, wheel]);
 
   if (!opening) return null;
-  const { language, side, accent } = opening;
+  const { language, side, accent, scale } = opening;
   const selected = app ? apps.indexOf(app) : -1;
   const highlighted = highlight?.index;
-  const activeItem = app && highlighted !== undefined ? actionsOf(app)[highlighted] : undefined;
-  const announcement = activeItem?.label ?? (app ? `${app.app.name}, ${status(language, app)}` : t(language, 'quickActions.empty'));
+  const launchPhase = app && launches.get(app.id)?.phase;
+  const activeItem = app && highlighted !== undefined ? app.actions[highlighted] : undefined;
+  const empty = !app && (catalog !== null || !opening.apps.some(({ enabled }) => enabled));
+  const emptyTitle = t(language, 'quickActions.emptyConfig');
+  const settings = t(language, 'quickActions.settings');
+  const announcement = activeItem?.label ?? (app ? `${app.name}, ${status(language, app, launchPhase)}` : empty ? emptyTitle : '');
+  const style = { ...accentVariables(accent), '--qa-scale': scale / 100 } as CSSProperties;
 
   return (
-    <div className="quick-actions" ref={stage} tabIndex={-1} lang={language} style={accentVariables(accent)}>
-      {app && <div className="quick-actions-halo" aria-hidden="true" />}
-      {app && <div className="quick-actions-track" aria-hidden="true" />}
+    <div className="quick-actions" ref={stage} tabIndex={-1} lang={language} style={style}>
+      <div className="quick-actions-halo" aria-hidden="true" />
+      <div className="quick-actions-track" aria-hidden="true" />
       <div className="quick-actions-core">
         <img src={nexoLogo} alt="Nexo" />
         {app && (
@@ -177,6 +224,18 @@ export function QuickActions() {
             <path className="quick-actions-beam-tip" d="M89 28 A45 45 0 0 1 89 72" fill="none" strokeWidth="4" strokeLinecap="round" />
           </svg>
         )}
+        <div className="quick-actions-gear">
+          <IconButton
+            type="button"
+            icon={<Icon name="settings" />}
+            label={settings}
+            title={settings}
+            size="md"
+            variant="outline"
+            onKeyDown={letButtonHandleEnter}
+            onClick={openSettings}
+          />
+        </div>
       </div>
       {app && (
         <div
@@ -190,12 +249,13 @@ export function QuickActions() {
         >
           {apps.map((entry, index) => {
             const current = index === selected;
-            const hasActions = actionsOf(entry).length > 0;
-            const label = `${entry.app.name}, ${status(language, entry)}`;
+            const hasActions = entry.actions.length > 0;
+            const entryLaunchPhase = launches.get(entry.id)?.phase;
+            const label = `${entry.name}, ${status(language, entry, entryLaunchPhase)}`;
             return (
               <div
                 className="quick-actions-tile"
-                key={entry.app.id}
+                key={entry.id}
                 role="presentation"
                 data-selected={current || undefined}
                 style={angleStyle(angleOf(index, apps.length))}
@@ -215,14 +275,15 @@ export function QuickActions() {
                   aria-expanded={hasActions ? current : undefined}
                   aria-controls={current && hasActions ? listId : undefined}
                   onClick={() => {
-                    selectApp(entry.app.id);
+                    selectApp(entry.id);
                     wheel.current?.focus({ preventScroll: true });
+                    if (!entry.connection) launch(entry);
                   }}
                 >
                   <AppIcon size="sm" monogram={monogram(entry)} />
                 </Button>
                 <span className="quick-actions-dot">
-                  <AppStatus app={entry} />
+                  <AppStatus app={entry} launchPhase={entryLaunchPhase} />
                 </span>
               </div>
             );
@@ -238,14 +299,26 @@ export function QuickActions() {
             highlighted={highlighted}
             pending={phase === 'pending'}
             failed={phase === 'failed'}
+            launchPhase={launchPhase}
             onRun={run}
             onHover={hover}
             onShow={show}
+            onLaunch={launch}
           />
         ) : (
-          <Surface tone="overlay" radius="xl">
-            <EmptyState title={t(language, 'quickActions.empty')} description={t(language, 'quickActions.emptyHint')} />
-          </Surface>
+          empty && (
+            <Surface tone="overlay" radius="xl">
+              <EmptyState
+                title={emptyTitle}
+                description={t(language, 'quickActions.emptyConfigHint')}
+                actions={
+                  <Button type="button" size="sm" variant="primary" labelWrap onClick={openSettings}>
+                    {t(language, 'quickActions.configure')}
+                  </Button>
+                }
+              />
+            </Surface>
+          )
         )}
       </div>
       <VisuallyHidden role="status" aria-live="polite" aria-atomic="true">
