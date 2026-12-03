@@ -30,6 +30,8 @@ const initial: HubSettings = {
   blur: 24,
   quickActionsShortcut: '',
   quickActionsMode: 'press',
+  quickActionsScale: 100,
+  quickActionsApps: [],
 };
 const colors = ['#ff0036', '#ff7a00', '#ffd400', '#22c55e', '#00c2ff', '#3b82f6', '#8b5cf6', '#ff3fb4'];
 
