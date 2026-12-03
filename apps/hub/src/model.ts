@@ -62,7 +62,40 @@ export interface HubSettings {
   opacity: number;
   /** Panel background blur, 0-40 (px). */
   blur: number;
+  /** Global shortcut for the quick-actions widget as a Tauri accelerator; '' = none. */
+  quickActionsShortcut: string;
+  quickActionsMode: QuickActionsMode;
+  /** Widget scale in percent, 75-150 in steps of 5. */
+  quickActionsScale: number;
+  /** Apps added to the widget, in display order; absent apps are not shown. */
+  quickActionsApps: QuickActionsAppSetting[];
 }
+
+export interface QuickActionsAppSetting {
+  /** Protocol app id. */
+  id: string;
+  enabled: boolean;
+  /** Menu item ids hidden from the widget; new items stay visible. */
+  disabledActions: string[];
+}
+
+/** One app included in Nexo, as listed by the native `quick_actions_apps` command. */
+export interface QuickActionsApp {
+  id: string;
+  name: string;
+  source: 'catalog' | 'local' | 'connected';
+  connected: boolean;
+  responsive: boolean;
+  launchable: boolean;
+  /** Catalog icon URL or a validated local PNG/ICO data URL. */
+  iconUrl?: string;
+  /** Known menu items (live when connected, else last seen); null = never seen. */
+  actions: { id: string; label: string }[] | null;
+  /** RFC 3339 time the cached actions were last seen; absent when live or unknown. */
+  seenAt?: string;
+}
+
+export type QuickActionsMode = 'press' | 'hold';
 
 // Stored descriptors refer to the official catalog only.
 export interface CatalogSource {

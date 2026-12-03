@@ -1,0 +1,219 @@
+.quick-actions {
+  --qa-scale: 1;
+  --qa-radius: min(calc(var(--space-24) + var(--space-12)), calc(22vmin / var(--qa-scale)));
+  --qa-tile-size: var(--space-12); /* lg IconButton: 38.4px before widget scaling. */
+  --qa-panel-offset: calc(var(--qa-radius) + var(--qa-tile-size) / 2 + var(--space-4));
+  position: fixed;
+  /* Native scales the viewport; use unscaled layout dimensions before scaling the art. */
+  inset: 0 auto auto 0;
+  inline-size: calc(100% / var(--qa-scale));
+  block-size: calc(100% / var(--qa-scale));
+  scale: var(--qa-scale);
+  transform-origin: top left;
+  isolation: isolate;
+  outline: none;
+}
+
+.quick-actions-track,
+.quick-actions-core {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+
+.quick-actions-track {
+  inline-size: calc(2 * var(--qa-radius));
+  border: var(--border-width) solid var(--color-border-hairline-strong);
+  border-radius: var(--radius-full);
+}
+
+.quick-actions-core {
+  z-index: 1;
+  inline-size: min(calc(var(--space-24) + var(--space-2)), calc(17vmin / var(--qa-scale)));
+  border-radius: var(--radius-full);
+}
+
+.quick-actions-core-content {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.quick-actions-panel[data-backdrop] {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-edge-strong), var(--shadow-elev-3);
+}
+
+.quick-actions-core[data-backdrop="opaque"],
+.quick-actions-panel[data-backdrop="opaque"] { background: var(--color-surface-2); }
+
+/* Pending shells stay transparent. Once clipped, paint only the saved tint. */
+.quick-actions-core[data-backdrop="native"],
+.quick-actions-panel[data-backdrop="native"] {
+  background: color-mix(in srgb, var(--color-surface-0) var(--qa-opacity), transparent);
+}
+
+.quick-actions-core img {
+  inline-size: 46%;
+  display: block;
+}
+
+.quick-actions-gear {
+  position: absolute;
+  inset: 100% auto auto 50%;
+  translate: -50% -50%;
+  display: grid;
+  pointer-events: auto;
+}
+
+.quick-actions-beam {
+  --qa-cos: cos(var(--qa-angle));
+  --qa-sin: sin(var(--qa-angle));
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  transform: matrix(var(--qa-cos), var(--qa-sin), calc(-1 * var(--qa-sin)), var(--qa-cos), 0, 0);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.quick-actions-beam-base { stroke: var(--color-border-hairline-strong); }
+.quick-actions-beam-tip { stroke: var(--hub-accent); }
+
+.quick-actions-ring,
+.quick-actions-wheel {
+  position: absolute;
+  inset: 0;
+}
+
+.quick-actions-ring { pointer-events: none; }
+
+.quick-actions-wheel {
+  pointer-events: auto;
+  outline: none;
+}
+
+.quick-actions-tile {
+  position: absolute;
+  left: calc(50% + var(--qa-radius) * cos(var(--qa-angle)));
+  top: calc(50% + var(--qa-radius) * sin(var(--qa-angle)));
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  transition: box-shadow var(--duration-fast);
+}
+
+.quick-actions-tile[data-selected] {
+  z-index: 1;
+  box-shadow: 0 0 0 var(--border-width) var(--hub-accent);
+}
+
+.quick-actions-image {
+  clip-path: inset(0 round var(--radius-sm));
+}
+
+.quick-actions-monogram {
+  fill: currentColor;
+  font-family: var(--font-display);
+  font-size: var(--text-label-default);
+  font-weight: var(--text-label-default--font-weight);
+}
+
+.quick-actions-wheel:focus-visible .quick-actions-tile[data-selected],
+.quick-actions-list:focus-visible:not([aria-activedescendant]) {
+  outline: var(--focus-width) solid var(--color-focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.quick-actions-dot {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: grid;
+  pointer-events: none;
+}
+
+.quick-actions-panel {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  translate: 0 -50%;
+  inline-size: min(calc(var(--space-24) * 3.25), calc(50% - var(--qa-panel-offset) - var(--space-2)));
+  overflow-wrap: anywhere;
+}
+
+.quick-actions-panel[data-side="right"] { left: calc(50% + var(--qa-panel-offset)); }
+.quick-actions-panel[data-side="left"] { right: calc(50% + var(--qa-panel-offset)); }
+
+.quick-actions-list {
+  display: grid;
+  gap: var(--space-1);
+  max-block-size: calc(40dvh / var(--qa-scale));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.quick-actions-control { inline-size: 100%; min-inline-size: 0; }
+
+.quick-actions-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: start;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.quick-actions-keys { white-space: nowrap; }
+
+/* Let the contents move, but never transform the measured backdrop shells on entry.
+   Values tuned in design/nexo-widget/05-animacion.html. */
+.quick-actions {
+  --qa-enter-ring-delay: 140ms;
+  --qa-enter-ring-duration: 260ms;
+  --qa-enter-panel-delay: 140ms;
+  --qa-enter-panel-duration: 240ms;
+}
+.quick-actions[data-motion="entering"] .quick-actions-core {
+  animation: quick-actions-surface-enter var(--duration-fast) var(--ease-out) both;
+}
+.quick-actions[data-motion="entering"] .quick-actions-panel {
+  animation: quick-actions-surface-enter var(--qa-enter-panel-duration) var(--ease-out) var(--qa-enter-panel-delay) both;
+}
+.quick-actions[data-motion="entering"] .quick-actions-core-content {
+  animation: quick-actions-core-enter var(--duration-fast) var(--ease-out) both;
+}
+.quick-actions[data-motion="entering"] .quick-actions-ring {
+  animation: quick-actions-ring-enter var(--qa-enter-ring-duration) var(--ease-out) var(--qa-enter-ring-delay) both;
+}
+.quick-actions[data-motion="closing"] { animation: quick-actions-exit var(--duration-fast) var(--ease-spring) both; }
+
+@keyframes quick-actions-surface-enter {
+  from { opacity: 0; }
+}
+
+@keyframes quick-actions-core-enter {
+  from { transform: scale(0.8); }
+}
+
+@keyframes quick-actions-ring-enter {
+  from { opacity: 0; transform: scale(0.84) rotate(-25deg); }
+}
+
+@keyframes quick-actions-exit {
+  to { opacity: 0; transform: translate(4%, 4%) scale(0.92); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quick-actions[data-motion],
+  .quick-actions[data-motion="entering"] :is(.quick-actions-core, .quick-actions-core-content, .quick-actions-ring, .quick-actions-panel) {
+    animation: none;
+  }
+  .quick-actions-beam,
+  .quick-actions-tile { transition: none; }
+}

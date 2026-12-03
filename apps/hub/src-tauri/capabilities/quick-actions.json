@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-actions-window",
+  "description": "Allow only core event subscriptions from the quick-actions widget; hub commands are scoped by the native invoke guard.",
+  "windows": ["quick-actions"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

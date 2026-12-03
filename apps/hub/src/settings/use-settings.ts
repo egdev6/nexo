@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AutostartViewState, Language, NewsVisit, StoredSettings } from '../model';
 import { t, type MessageKey } from '../i18n';
 import { defaultSettings } from '../sample';
+import { applyQuickActions } from './quick-actions-native';
 
 // Browser previews remain illustrative; only the Rust-owned file is durable.
 const preview: StoredSettings = {
@@ -102,7 +103,11 @@ export function useSettings() {
         try {
           const saved = await invoke<StoredSettings>('save_settings', { patch });
           if (patch.language !== undefined) savedLanguage = true;
+          const previous = confirmed.current;
           confirmed.current = saved;
+          if (previous?.quickActionsShortcut !== saved.quickActionsShortcut || previous?.quickActionsMode !== saved.quickActionsMode) {
+            applyQuickActions(saved);
+          }
           if (!Object.hasOwn(pending.current, 'newsVisit')) desiredVisit.current = saved.newsVisit ?? null;
           const next = { ...saved, ...pending.current, newsVisit: saved.newsVisit };
           // A later language choice must not be replaced by an older result.
@@ -182,6 +187,7 @@ export function useSettings() {
       updateCurrent(snapshot.settings);
       setFileState(snapshot.state);
       setError(null);
+      if (snapshot.state === 'ready' || snapshot.state === 'missing') applyQuickActions(snapshot.settings);
     } catch (failure) {
       if (mounted.current) {
         setFileState('unreadable');
@@ -198,6 +204,7 @@ export function useSettings() {
       updateCurrent(saved);
       setFileState('ready');
       setError(null);
+      applyQuickActions(saved);
     } catch (failure) {
       setError(configFailure('settings.recoverError', failure));
     }

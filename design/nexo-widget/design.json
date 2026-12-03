@@ -1,0 +1,41 @@
+{
+  "title": "Nexo · Widget de acciones rápidas (radial en el cursor)",
+  "brief": "Widget de acciones rápidas de Nexo (#74): menú radial que aparece en la posición del ratón con las apps configuradas y sus subacciones; tiene que ser fácil y rápido de acceder.",
+  "artboards": [
+    {
+      "file": "01-abanico.html",
+      "title": "Abanico de acciones",
+      "tradeoff": "El más rápido: un solo gesto (dirección de la app y luego hacia fuera hasta la acción) y se memoriza con el uso. Con muchas acciones por app el arco se satura y las etiquetas largas compiten por el espacio.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-anillos.html",
+      "title": "Anillos anidados",
+      "tradeoff": "Limpio y escalable: cada nivel muestra solo un anillo y caben hasta 8 acciones con etiqueta. Cuesta un paso más (entrar en la app) y la posición de cada acción cambia según la app.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-anillo-y-lista.html",
+      "title": "Anillo con lista de acciones",
+      "tradeoff": "El más legible: etiquetas largas, estado de la app y atajos numerados en una lista clásica. Pierde parte de la memoria direccional y ocupa más pantalla junto al cursor.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "04-configuracion.html",
+      "title": "Configuración del widget",
+      "tradeoff": "Ajustes y estados del widget se ven juntos; el detalle por app queda bajo demanda.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "05-animacion.html",
+      "title": "Animación de entrada y salida",
+      "tradeoff": "Banco de pruebas para afinar la animación con los valores actuales del hub; no es una dirección nueva.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

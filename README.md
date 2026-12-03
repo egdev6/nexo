@@ -28,6 +28,8 @@ Nexo is a Windows tray hub for accessing compatible apps and their actions from 
 
 The panel stays open while you work elsewhere. It uses the Windows tray for quick access and keeps your settings between sessions.
 
+With a keyboard shortcut you choose in Settings, a radial quick-actions widget opens next to the cursor with your connected apps and their actions. You can press the shortcut to open it, or hold it and release over an action. In **Settings › Widget** you choose which apps and actions it shows and its size; a closed app opens from the widget and its actions appear once it connects.
+
 <p align="center"><img src="./.github/assets/screenshot.png" alt="Nexo hub" width="100%" /></p>
 
 <!-- egdev:stack:start -->

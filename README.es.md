@@ -28,6 +28,8 @@ Nexo es un hub de bandeja para Windows que permite acceder a aplicaciones compat
 
 El panel permanece abierto mientras trabajáis en otras ventanas. Utiliza la bandeja de Windows para acceder rápidamente y conserva vuestros ajustes entre sesiones.
 
+Con un atajo de teclado que elegís en Ajustes, se abre junto al cursor un widget radial de acciones rápidas con vuestras apps conectadas y sus acciones. Podéis pulsar el atajo para abrirlo, o mantenerlo y soltarlo sobre una acción. En **Ajustes › Widget** elegís qué apps y acciones muestra y su tamaño; una app cerrada se abre desde el widget y sus acciones aparecen cuando se conecta.
+
 <p align="center"><img src="./.github/assets/screenshot.png" alt="Hub de Nexo" width="100%" /></p>
 
 <!-- egdev:stack:start -->

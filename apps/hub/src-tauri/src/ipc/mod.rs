@@ -2,9 +2,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
+use crate::quick_actions_menus::{MenuCache, rfc3339};
 use nexo_protocol::{
     AppInfo, Capability, DEFAULT_HEARTBEAT_INTERVAL_MS, MAX_LINE_BYTES, MAX_MENU_ITEMS,
     MISSED_HEARTBEATS_LIMIT, MenuItem, Message, PROTOCOL_VERSION, ProtocolError, QUIT_TIMEOUT_MS,
@@ -156,6 +157,7 @@ pub(crate) struct Hub {
     shutdown: watch::Sender<bool>,
     changed: watch::Sender<u64>,
     presented: watch::Sender<u64>,
+    menus: watch::Sender<MenuCache>,
 }
 
 struct Registration {
@@ -303,7 +305,21 @@ impl Hub {
             shutdown,
             changed,
             presented,
+            menus: watch::Sender::new(MenuCache::default()),
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn restore_menus(&self, cache: MenuCache) {
+        self.menus.send_replace(cache);
+    }
+
+    pub(crate) fn subscribe_menus(&self) -> watch::Receiver<MenuCache> {
+        self.menus.subscribe()
+    }
+
+    pub(crate) fn cached_menus(&self) -> watch::Ref<'_, MenuCache> {
+        self.menus.borrow()
     }
 
     fn changed(&self, registry: &mut Registry) {
@@ -790,6 +806,11 @@ impl Hub {
         {
             return false;
         }
+        // Record at acceptance rather than presentation: the registry watch may
+        // coalesce this menu with a disconnect before the tray gets a snapshot.
+        self.menus.send_if_modified(|cache| {
+            cache.merge(&entry.view.app, &items, || rfc3339(SystemTime::now()))
+        });
         entry.view.menu = items;
         entry.view.menu_revision += 1;
         self.changed(&mut registry);

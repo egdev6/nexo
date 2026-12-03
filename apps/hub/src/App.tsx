@@ -19,6 +19,7 @@ import {
 } from '@egdev/ui';
 import { AppDetails } from './apps/details';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   activateConnectedMenuItem,
   closeConnectedApp,
@@ -44,7 +45,7 @@ import { NewsPopup } from './news';
 import { selectOfficialNews } from './news/selection';
 import { useFlyoutVisibility } from './news/use-flyout';
 import { defaultSettings, sampleApps, sampleNews } from './sample';
-import { SettingsView } from './settings';
+import { isSettingsTab, type SettingsTab, SettingsView } from './settings';
 import { useSelfUpdate } from './self-update';
 import { accentVariables, DEFAULT_ACCENT, normalizeHex } from './settings/palette';
 import { useSettings } from './settings/use-settings';
@@ -676,11 +677,13 @@ export function FlyoutPanel({
   const visitedCycle = useRef(0);
   const viewed = useRef(new Set<string>());
   const [snapshot, setSnapshot] = useState<{ items: NewsItem[]; at: string; stale: boolean; cycle: number; seenKeys: ReadonlySet<string> } | null>(null);
-  const newsOpen = !!settings && usable && !firstRun && !!snapshot;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const [targetAppId, setTargetAppId] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<{ tab: SettingsTab; openedByEvent?: boolean } | null>(null);
+  const showSettings = settingsPage !== null;
+  const suppressNews = settingsPage?.openedByEvent === true;
+  const newsOpen = !!settings && usable && !firstRun && !suppressNews && !!snapshot;
   const [hasBackdrop, setHasBackdrop] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   useContentBackdrop(panelRef, native && hasBackdrop, motion.phase, motion.generation, shown.blur, shown.opacity);
@@ -858,6 +861,26 @@ export function FlyoutPanel({
   }, []);
 
   useEffect(() => {
+    if (!native) return;
+    let mounted = true;
+    let unlisten: (() => void) | undefined;
+    void listen<{ tab: unknown }>('open-settings', ({ payload }) => {
+      if (mounted && isSettingsTab(payload?.tab)) setSettingsPage({ tab: payload.tab, openedByEvent: true });
+    })
+      .then((stop) => {
+        if (mounted) unlisten = stop;
+        else stop();
+      })
+      .catch((error) => {
+        if (mounted) console.error('No se pudo escuchar open-settings.', error);
+      });
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [native]);
+
+  useEffect(() => {
     let mounted = true;
     void backdropAvailable().then((available) => {
       if (mounted) setHasBackdrop(available);
@@ -899,8 +922,10 @@ export function FlyoutPanel({
       store.recordVisit(at, [], validNewsKeys);
     }
     if (!settings.firstRunComplete) return;
-    if (!settings.showNewsOnOpen) {
+    if (suppressNews || !settings.showNewsOnOpen) {
+      // A flyout opened directly to Settings must not be covered by the news popup.
       openedCycle.current = visibility.cycle;
+      if (suppressNews) finishNews();
       return;
     }
     if (openedCycle.current === visibility.cycle) return;
@@ -911,7 +936,7 @@ export function FlyoutPanel({
     snapshotRef.current = next;
     setTargetAppId(null);
     setSnapshot(next);
-  }, [visibility, lastShow, usable, settings, news, validNewsKeys, catalogState]);
+  }, [visibility, lastShow, usable, settings, news, validNewsKeys, catalogState, suppressNews]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: The Escape listener changes with the news snapshot, not each recreated hidePanel callback.
   useEffect(() => {
@@ -972,7 +997,7 @@ export function FlyoutPanel({
                   title={t(locale, 'common.settings')}
                   variant="ghost"
                   icon={<Icon name="settings" />}
-                  onClick={() => setShowSettings(true)}
+                  onClick={() => setSettingsPage({ tab: 'general' })}
                 />
               )}
               <IconButton
@@ -1106,8 +1131,11 @@ export function FlyoutPanel({
               sources={settings.sources}
               autostart={store.autostart}
               selfUpdate={selfUpdate}
+              tab={settingsPage.tab}
+              onTabChange={(tab) => setSettingsPage((page) => page && { ...page, tab })}
+              registryRevision={registry.revision}
               onChange={updateSettings}
-              onClose={() => setShowSettings(false)}
+              onClose={() => setSettingsPage(null)}
             />
           </div>
         ) : (
@@ -1187,7 +1215,7 @@ export function FlyoutPanel({
             onShown={(item) => viewed.current.add(item.id)}
             onCatalog={(appId) => {
               finishNews();
-              setShowSettings(false);
+              setSettingsPage(null);
               setTargetAppId(appId);
               setActive('catalog');
             }}

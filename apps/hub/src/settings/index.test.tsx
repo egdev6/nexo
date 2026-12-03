@@ -35,6 +35,10 @@ const initial: HubSettings = {
   compact: false,
   opacity: 85,
   blur: 24,
+  quickActionsShortcut: '',
+  quickActionsMode: 'press',
+  quickActionsScale: 100,
+  quickActionsApps: [],
 };
 
 function Harness({ onChange, onClose }: { onChange: (next: HubSettings) => void; onClose: () => void }) {
@@ -97,7 +101,75 @@ it.each([
   for (const link of links) expect(link.classList.contains('border-border-hairline-strong')).toBe(true);
 });
 
-it('switches the four settings sections with the keyboard and shows their content', async () => {
+it('places Widget after Appearance and moves the shortcut and mode out of General', () => {
+  setup();
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Apariencia', 'Widget', 'Apps locales', 'Acerca de']);
+  const general = within(screen.getByRole('tabpanel', { name: 'General' }));
+  expect(general.getAllByRole('region')).toEqual([general.getByRole('region', { name: 'General' })]);
+  expect(general.queryByRole('button', { name: 'Grabar atajo' })).toBeNull();
+  expect(general.queryByRole('radiogroup', { name: 'Modo' })).toBeNull();
+
+  tab('Widget');
+  const widget = within(screen.getByRole('tabpanel', { name: 'Widget' }));
+  expect(widget.getByText('Ninguna app está activada por defecto. Añade las que quieras ver en el widget.')).toBeTruthy();
+  expect(widget.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Atajo y modo', 'Escala', 'Apps del widget']);
+  const binding = within(widget.getByRole('region', { name: 'Atajo y modo' }));
+  expect(binding.getByRole('button', { name: 'Grabar atajo' })).toBeTruthy();
+  expect(binding.getByRole('radiogroup', { name: 'Modo' })).toBeTruthy();
+});
+
+it.each([
+  [{ key: ' ', code: 'Space', ctrlKey: true, altKey: true }, 'Ctrl+Alt+Space'],
+  [{ key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+K'],
+  [{ key: 'F2', code: 'F2', altKey: true }, 'Alt+F2'],
+  [{ key: 'k', code: 'KeyK', metaKey: true }, 'Super+K'],
+  [{ key: '+', code: 'Equal', shiftKey: true, ctrlKey: true }, 'Ctrl+Shift+Equal'],
+] as const)('records %j as the Tauri accelerator %s and shows one key per keycap', (event, shortcut) => {
+  const { onChange } = setup();
+  tab('Widget');
+  const panel = screen.getByRole('tabpanel', { name: 'Widget' });
+  const group = within(panel).getByRole('region', { name: 'Atajo y modo' });
+  expect(within(group).getByText('Sin atajo')).toBeTruthy();
+  fireEvent.click(within(group).getByRole('button', { name: 'Grabar atajo' }));
+  expect(within(group).getByText('Pulsa la combinación…')).toBeTruthy();
+  expect(fireEvent.keyDown(within(group).getByRole('button', { name: 'Cancelar' }), event)).toBe(false);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...initial, quickActionsShortcut: shortcut });
+  expect(Array.from(group.querySelectorAll('kbd'), (key) => key.textContent)).toEqual(shortcut.split('+'));
+  expect(within(group).queryByText('Pulsa la combinación…')).toBeNull();
+  expect(within(group).queryByText('Sin atajo')).toBeNull();
+
+  fireEvent.click(within(group).getByRole('button', { name: 'Quitar' }));
+  expect(onChange.mock.calls).toEqual([[{ ...initial, quickActionsShortcut: shortcut }], [initial]]);
+  expect(within(group).getByText('Sin atajo')).toBeTruthy();
+  expect(group.querySelectorAll('kbd')).toHaveLength(0);
+});
+
+it('ignores modifier-only and unmodified input, and cancels recording without changing the shortcut', () => {
+  const { onChange } = setup();
+  tab('Widget');
+  const group = within(screen.getByRole('region', { name: 'Atajo y modo' }));
+  fireEvent.click(group.getByRole('button', { name: 'Grabar atajo' }));
+  const cancel = group.getByRole('button', { name: 'Cancelar' });
+  for (const event of [
+    { key: 'Control', code: 'ControlLeft', ctrlKey: true },
+    { key: 'k', code: 'KeyK' },
+  ]) {
+    fireEvent.keyDown(cancel, event);
+    expect(group.getByText('Pulsa la combinación…')).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+  }
+  expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false);
+  expect(group.queryByText('Pulsa la combinación…')).toBeNull();
+  const record = group.getByRole('button', { name: 'Grabar atajo' });
+  fireEvent.keyDown(record, { key: 'F2', code: 'F2', altKey: true });
+  fireEvent.click(record);
+  fireEvent.click(group.getByRole('button', { name: 'Cancelar' }));
+  expect(group.queryByText('Pulsa la combinación…')).toBeNull();
+  expect(group.getByText('Sin atajo')).toBeTruthy();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it('switches the settings sections with the keyboard and shows their content', async () => {
   setup();
   const general = screen.getByRole('tab', { name: 'General' });
   expect(general.getAttribute('aria-selected')).toBe('true');
@@ -108,6 +180,11 @@ it('switches the four settings sections with the keyboard and shows their conten
   expect(appearance.getAttribute('aria-selected')).toBe('true');
   expect(screen.getByText('Color de acento')).toBeTruthy();
   fireEvent.keyDown(appearance, { key: 'ArrowRight' });
+  const widget = screen.getByRole('tab', { name: 'Widget' });
+  await waitFor(() => expect(document.activeElement).toBe(widget));
+  expect(widget.getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('heading', { name: 'Atajo y modo' })).toBeTruthy();
+  fireEvent.keyDown(widget, { key: 'ArrowRight' });
   const localApps = screen.getByRole('tab', { name: 'Apps locales' });
   await waitFor(() => expect(document.activeElement).toBe(localApps));
   expect(screen.getByText('No hay apps locales.')).toBeTruthy();

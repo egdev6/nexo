@@ -65,6 +65,24 @@ pub(crate) fn activate_connected_menu_item(
 }
 
 #[cfg(windows)]
+#[tauri::command]
+pub(crate) fn show_connected_app(
+    window: tauri::WebviewWindow,
+    id: String,
+    generation: u64,
+    hub: tauri::State<'_, crate::ipc::Hub>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    crate::quick_actions::authorize(crate::quick_actions::LABEL, window.label())?;
+    if hub.show_responsive(&id, generation) {
+        Ok(())
+    } else {
+        let locale = crate::config::bootstrap_locale(window.app_handle());
+        Err(crate::i18n::text(locale, "unavailable").into())
+    }
+}
+
+#[cfg(windows)]
 fn official_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
     let text = crate::catalog_cache::read_catalog_v4_cache(app)?
         .ok_or_else(|| "nexo.appNoCatalog".to_string())?;
@@ -157,6 +175,41 @@ pub(crate) async fn installed_apps(
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn quick_actions_catalog(
+    app: tauri::AppHandle,
+    hub: &crate::ipc::Hub,
+) -> Vec<crate::quick_actions_apps::CatalogApp> {
+    let Ok(catalog) = official_catalog(app) else {
+        return Vec::new();
+    };
+    let connected = hub
+        .snapshot()
+        .apps
+        .into_iter()
+        .map(|entry| entry.app.id)
+        .collect();
+    let observations = inspect(
+        &catalog,
+        &windows::CurrentUserRegistry,
+        &windows::SystemLauncher { hub, id: "" },
+        &crate::update_close::SystemProcessProbe,
+        &connected,
+    );
+    catalog
+        .apps
+        .into_iter()
+        .zip(observations)
+        .filter(|(_, observed)| observed.state == InstallState::Installed)
+        .map(|(app, observed)| crate::quick_actions_apps::CatalogApp {
+            id: app.id,
+            name: app.name,
+            launchable: observed.can_open,
+            icon_url: app.icon_url,
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize)]

@@ -46,8 +46,8 @@ export async function closeOfficialApp(id: string): Promise<{ status: 'closed' |
 }
 
 /** Asks a connected app to run one of the menu items it reported; native code rechecks generation, revision and enabled state. */
-export async function activateConnectedMenuItem(id: string, generation: number, menuRevision: number, itemId: string): Promise<void> {
-  await invoke('activate_connected_menu_item', { id, generation, menuRevision, itemId });
+export async function activateConnectedMenuItem(id: string, generation: number, menuRevision: number, itemId: string): Promise<boolean | null> {
+  return invoke<boolean | null>('activate_connected_menu_item', { id, generation, menuRevision, itemId });
 }
 
 /** Requests a plugin's existing graceful quit protocol; it does not terminate a process. */

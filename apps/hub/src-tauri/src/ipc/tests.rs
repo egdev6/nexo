@@ -637,6 +637,50 @@ async fn settle() {
 }
 
 #[tokio::test]
+async fn quick_actions_caches_the_registered_menu_even_if_the_app_leaves_before_presentation() {
+    let hub = Hub::new();
+    let mut updates = hub.subscribe_menus();
+    let mut client = Client::connect(&hub);
+    client.hello().await;
+    client.register("alpha").await;
+    assert!(!updates.has_changed().unwrap());
+
+    client
+        .send(Message::Menu {
+            items: vec![item("pause", true, Some(false))],
+        })
+        .await;
+    client.send(Message::Bye).await;
+    client.closed().await;
+    assert!(hub.snapshot().apps.is_empty());
+    assert!(updates.has_changed().unwrap());
+    let first = updates.borrow_and_update().clone();
+    assert_eq!(first, *hub.cached_menus());
+    assert_eq!(first.apps["alpha"].name, "App alpha");
+    assert_eq!(
+        serde_json::to_value(&first.apps["alpha"].items).unwrap(),
+        serde_json::json!([{"id": "pause", "label": "Label pause"}])
+    );
+
+    let mut client = Client::connect(&hub);
+    client.hello().await;
+    client.register("alpha").await;
+    let transient = vec![item("pause", false, Some(true))];
+    client
+        .send(Message::Menu {
+            items: transient.clone(),
+        })
+        .await;
+    client.send(Message::Heartbeat { seq: 1 }).await;
+    assert_eq!(client.receive().await, Message::HeartbeatAck { seq: 1 });
+    let snapshot = hub.snapshot();
+    assert_eq!(snapshot.apps[0].menu, transient);
+    assert_eq!(snapshot.apps[0].menu_revision, 1);
+    assert!(!updates.has_changed().unwrap());
+    assert_eq!(first, *hub.cached_menus());
+}
+
+#[tokio::test]
 async fn menu_replaces_previous_items_and_enforces_limit() {
     let hub = Hub::new();
     let mut client = Client::connect(&hub);
