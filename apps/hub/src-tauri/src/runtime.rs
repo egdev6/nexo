@@ -256,8 +256,10 @@ pub(crate) fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         changes,
         move || rebuild_current(&app_for_rebuild),
         move |snapshot| {
-            if let Err(error) = app_for_events.emit_to("main", "nexo-registry", snapshot) {
-                eprintln!("could not send registry update: {error}");
+            for label in ["main", crate::quick_actions::LABEL] {
+                if let Err(error) = app_for_events.emit_to(label, "nexo-registry", &snapshot) {
+                    eprintln!("could not send registry update to {label}: {error}");
+                }
             }
         },
     ));

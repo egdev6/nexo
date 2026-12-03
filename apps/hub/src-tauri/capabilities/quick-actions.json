@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-actions-window",
+  "description": "Allow only event subscriptions from the quick-actions widget.",
+  "windows": ["quick-actions"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

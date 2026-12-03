@@ -1,0 +1,338 @@
+use super::*;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use tauri_plugin_global_shortcut::ShortcutState::{Pressed, Released};
+
+fn binding(shortcut: &str, mode: Mode) -> Binding {
+    Binding {
+        shortcut: shortcut.parse().unwrap(),
+        mode,
+    }
+}
+
+#[test]
+fn centers_in_physical_pixels_on_the_cursor_monitor() {
+    let area = WorkArea {
+        x: -1920,
+        y: 40,
+        width: 1920,
+        height: 1040,
+    };
+    assert_eq!(
+        widget_bounds(
+            &area,
+            PhysicalPosition::new(-960.0, 620.0),
+            LogicalSize::new(760.0, 520.0),
+            1.5,
+        ),
+        (
+            PhysicalPosition::new(-1530, 230),
+            PhysicalSize::new(1140, 780)
+        )
+    );
+}
+
+#[test]
+fn clamps_to_the_work_area_not_the_full_monitor() {
+    let area = WorkArea {
+        x: -1920,
+        y: 40,
+        width: 1920,
+        height: 1040,
+    };
+    let size = LogicalSize::new(760.0, 520.0);
+    for (cursor, expected) in [
+        ((-1920.0, 10.0), (-1920, 40)),
+        ((-1.0, 1079.0), (-760, 560)),
+    ] {
+        assert_eq!(
+            widget_bounds(&area, PhysicalPosition::new(cursor.0, cursor.1), size, 1.0),
+            (
+                PhysicalPosition::new(expected.0, expected.1),
+                PhysicalSize::new(760, 520)
+            )
+        );
+    }
+}
+
+#[test]
+fn fits_small_work_areas_and_falls_back_to_unit_scale() {
+    let area = WorkArea {
+        x: 100,
+        y: -50,
+        width: 600,
+        height: 400,
+    };
+    let size = LogicalSize::new(760.0, 520.0);
+    let cursor = PhysicalPosition::new(500.0, 260.0);
+    assert_eq!(
+        widget_bounds(&area, cursor, size, 2.0),
+        (PhysicalPosition::new(100, -50), PhysicalSize::new(600, 400))
+    );
+    let area = WorkArea {
+        width: 900,
+        height: 700,
+        ..area
+    };
+    assert_eq!(
+        widget_bounds(&area, cursor, size, f64::NAN),
+        (PhysicalPosition::new(120, 0), PhysicalSize::new(760, 520))
+    );
+}
+
+#[test]
+fn parses_tauri_accelerators_and_treats_the_empty_setting_as_unbound() {
+    assert_eq!(Binding::parse("", "press"), Ok(None));
+    let expected = binding("Ctrl+Alt+Space", Mode::Hold);
+    assert_eq!(Binding::parse("Ctrl+Alt+Space", "hold"), Ok(Some(expected)));
+    let max = format!("Ctrl+Alt+{}Space", " ".repeat(50));
+    assert_eq!(max.len(), 64);
+    assert_eq!(Binding::parse(&max, "hold"), Ok(Some(expected)));
+    assert_eq!(
+        Binding::parse(&format!("{max} "), "hold"),
+        Err("nexo.quickActions.invalid")
+    );
+}
+
+#[test]
+fn rejects_bad_accelerators_and_modes() {
+    for shortcut in [
+        " ",
+        "Ctrl+Alt+",
+        "Ctrl+Shift",
+        "Ctrl+InvalidKey",
+        "Space+Alt",
+    ] {
+        assert_eq!(
+            Binding::parse(shortcut, "press"),
+            Err("nexo.quickActions.invalid")
+        );
+    }
+    assert_eq!(
+        Binding::parse("Ctrl+Alt+Space", "toggle"),
+        Err("nexo.quickActions.invalid")
+    );
+}
+
+#[test]
+fn commands_are_scoped_to_the_window_that_uses_them() {
+    assert_eq!(authorize("main", "main"), Ok(()));
+    assert_eq!(authorize("main", LABEL), Err("Ventana no autorizada"));
+    assert_eq!(authorize("main", "other"), Err("Ventana no autorizada"));
+    assert_eq!(authorize(LABEL, LABEL), Ok(()));
+    assert_eq!(authorize(LABEL, "main"), Err("Ventana no autorizada"));
+    for command in [
+        "registry_snapshot",
+        "activate_connected_menu_item",
+        "show_connected_app",
+        "hide_quick_actions",
+    ] {
+        assert!(allows_invoke(LABEL, command), "{command}");
+    }
+    for command in [
+        "apply_quick_actions",
+        "save_settings",
+        "close_connected_app",
+    ] {
+        assert!(!allows_invoke(LABEL, command), "{command}");
+        assert!(allows_invoke("main", command), "{command}");
+    }
+}
+
+#[test]
+fn press_toggles_and_hold_releases_only_a_visible_widget_for_the_active_binding() {
+    let press = binding("Ctrl+Alt+Space", Mode::Press);
+    let hold = Binding {
+        mode: Mode::Hold,
+        ..press
+    };
+    assert_eq!(
+        press.gesture(press.shortcut, Pressed, false),
+        Some(Gesture::Open(Mode::Press))
+    );
+    assert_eq!(
+        press.gesture(press.shortcut, Pressed, true),
+        Some(Gesture::Hide)
+    );
+    assert_eq!(press.gesture(press.shortcut, Released, true), None);
+    assert_eq!(
+        hold.gesture(hold.shortcut, Pressed, false),
+        Some(Gesture::Open(Mode::Hold))
+    );
+    assert_eq!(hold.gesture(hold.shortcut, Pressed, true), None);
+    assert_eq!(
+        hold.gesture(hold.shortcut, Released, true),
+        Some(Gesture::Release)
+    );
+    assert_eq!(hold.gesture(hold.shortcut, Released, false), None);
+    let obsolete = binding("Ctrl+Alt+K", Mode::Hold);
+    assert_eq!(hold.gesture(obsolete.shortcut, Released, true), None);
+}
+
+#[derive(Default)]
+struct Registrar {
+    live: HashSet<Shortcut>,
+    calls: Vec<(&'static str, Shortcut)>,
+    taken: Option<Shortcut>,
+    cannot_remove: Option<Shortcut>,
+}
+
+impl Registrar {
+    fn register(&mut self, shortcut: Shortcut) -> Result<(), &'static str> {
+        self.calls.push(("register", shortcut));
+        if self.taken == Some(shortcut) || !self.live.insert(shortcut) {
+            return Err("nexo.quickActions.taken");
+        }
+        Ok(())
+    }
+
+    fn unregister(&mut self, shortcut: Shortcut) -> Result<(), &'static str> {
+        self.calls.push(("unregister", shortcut));
+        if self.cannot_remove == Some(shortcut) || !self.live.remove(&shortcut) {
+            return Err("nexo.quickActions.taken");
+        }
+        Ok(())
+    }
+}
+
+fn apply(
+    registrar: &RefCell<Registrar>,
+    current: &mut Option<Binding>,
+    next: Option<Binding>,
+) -> Result<(), &'static str> {
+    replace(
+        current,
+        next,
+        |shortcut| registrar.borrow_mut().register(shortcut),
+        |shortcut| registrar.borrow_mut().unregister(shortcut),
+    )
+}
+
+#[test]
+fn registers_only_the_selected_shortcut_and_can_rebind_or_clear_it() {
+    let registrar = RefCell::new(Registrar::default());
+    let mut current = None;
+    let first = binding("Ctrl+Alt+Space", Mode::Press);
+    let second = binding("Ctrl+Alt+K", Mode::Hold);
+
+    assert_eq!(apply(&registrar, &mut current, None), Ok(()));
+    assert!(registrar.borrow().calls.is_empty());
+    assert_eq!(apply(&registrar, &mut current, Some(first)), Ok(()));
+    assert_eq!(registrar.borrow().live, HashSet::from([first.shortcut]));
+
+    let hold = Binding {
+        mode: Mode::Hold,
+        ..first
+    };
+    assert_eq!(apply(&registrar, &mut current, Some(hold)), Ok(()));
+    assert_eq!(current, Some(hold));
+    assert_eq!(registrar.borrow().calls, [("register", first.shortcut)]);
+
+    assert_eq!(apply(&registrar, &mut current, Some(second)), Ok(()));
+    assert_eq!(current, Some(second));
+    assert_eq!(registrar.borrow().live, HashSet::from([second.shortcut]));
+    assert_eq!(apply(&registrar, &mut current, None), Ok(()));
+    assert_eq!(current, None);
+    assert!(registrar.borrow().live.is_empty());
+    assert_eq!(
+        registrar.borrow().calls,
+        [
+            ("register", first.shortcut),
+            ("register", second.shortcut),
+            ("unregister", first.shortcut),
+            ("unregister", second.shortcut)
+        ]
+    );
+}
+
+#[test]
+fn leaves_the_active_binding_in_place_when_the_replacement_is_taken() {
+    let first = binding("Ctrl+Alt+Space", Mode::Press);
+    let second = binding("Ctrl+Alt+K", Mode::Hold);
+    let registrar = RefCell::new(Registrar {
+        live: HashSet::from([first.shortcut]),
+        taken: Some(second.shortcut),
+        ..Registrar::default()
+    });
+    let mut current = Some(first);
+
+    assert_eq!(
+        apply(&registrar, &mut current, Some(second)),
+        Err("nexo.quickActions.taken")
+    );
+    assert_eq!(current, Some(first));
+    assert_eq!(registrar.borrow().live, HashSet::from([first.shortcut]));
+    assert_eq!(registrar.borrow().calls, [("register", second.shortcut)]);
+}
+
+#[test]
+fn rolls_back_the_new_registration_if_removing_the_old_one_fails() {
+    let first = binding("Ctrl+Alt+Space", Mode::Press);
+    let second = binding("Ctrl+Alt+K", Mode::Hold);
+    let registrar = RefCell::new(Registrar {
+        live: HashSet::from([first.shortcut]),
+        cannot_remove: Some(first.shortcut),
+        ..Registrar::default()
+    });
+    let mut current = Some(first);
+
+    assert_eq!(
+        apply(&registrar, &mut current, Some(second)),
+        Err("nexo.quickActions.taken")
+    );
+    assert_eq!(current, Some(first));
+    assert_eq!(registrar.borrow().live, HashSet::from([first.shortcut]));
+    assert_eq!(
+        registrar.borrow().calls,
+        [
+            ("register", second.shortcut),
+            ("unregister", first.shortcut),
+            ("unregister", second.shortcut)
+        ]
+    );
+}
+
+#[test]
+fn only_the_widget_hides_on_focus_loss() {
+    use std::cell::Cell;
+    use tauri::WindowEvent::Focused;
+
+    for (label, event, hidden) in [
+        (LABEL, Focused(false), true),
+        (LABEL, Focused(true), false),
+        ("main", Focused(false), false),
+        ("other", Focused(false), false),
+    ] {
+        let called = Cell::new(false);
+        assert_eq!(
+            crate::handle_window_event(
+                label,
+                &event,
+                || panic!("focus change must not prevent a close"),
+                || {
+                    called.set(true);
+                    Ok::<_, ()>(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(called.get(), hidden, "{label}");
+    }
+}
+
+#[test]
+fn closing_the_widget_hides_it_without_destroying_it() {
+    let operations = RefCell::new(Vec::new());
+    assert_eq!(
+        crate::handle_close_request(
+            LABEL,
+            || operations.borrow_mut().push("prevent"),
+            || {
+                operations.borrow_mut().push("hide");
+                Ok::<_, ()>(())
+            }
+        ),
+        Ok(())
+    );
+    assert_eq!(*operations.borrow(), ["prevent", "hide"]);
+}

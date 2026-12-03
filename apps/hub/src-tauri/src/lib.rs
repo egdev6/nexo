@@ -31,6 +31,7 @@ mod local_apps;
 mod open_external;
 mod platform;
 mod position;
+mod quick_actions;
 #[cfg(any(windows, test))]
 mod registry_presentation;
 #[cfg(windows)]
@@ -676,7 +677,7 @@ fn handle_close_request<E>(
     prevent: impl FnOnce(),
     hide: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), E> {
-    if label == "main" {
+    if matches!(label, "main" | quick_actions::LABEL) {
         prevent();
         hide()?;
     }
@@ -692,6 +693,7 @@ fn handle_window_event<E>(
 ) -> Result<(), E> {
     match event {
         WindowEvent::CloseRequested { .. } => handle_close_request(label, prevent, hide),
+        WindowEvent::Focused(false) if label == quick_actions::LABEL => hide(),
         _ => Ok(()),
     }
 }
@@ -721,6 +723,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(VisibilityState::default())
         .manage(MotionState::default())
+        .manage(quick_actions::Registration::default())
         .manage(config::ConfigLock::default())
         .manage(i18n::Presentation::default())
         .manage(self_update::PendingUpdate::default())
@@ -742,7 +745,7 @@ pub fn run() {
         .manage(hub)
         .manage(runtime::Routes::default())
         .manage(local_apps::windows::SelectionState::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(quick_actions::restrict_invokes(tauri::generate_handler![
             self_update::app_version,
             self_update::self_update_check,
             self_update::self_update_install,
@@ -762,6 +765,9 @@ pub fn run() {
             config::quit_after_settings,
             apply_saved_language,
             runtime::registry_snapshot,
+            quick_actions::apply_quick_actions,
+            quick_actions::hide_quick_actions,
+            apps::show_connected_app,
             apps::installed_apps,
             apps::open_official_app,
             apps::close_official_app,
@@ -784,30 +790,33 @@ pub fn run() {
             local_apps::windows::local_app_icon,
             local_apps::windows::local_app_open,
             runtime::hub_only_exit
-        ]);
+        ]));
     #[cfg(not(windows))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        self_update::app_version,
-        self_update::self_update_check,
-        self_update::self_update_install,
-        backdrop_available,
-        flyout_painted,
-        flyout_motion_finished,
-        get_flyout_motion,
-        get_flyout_state,
-        hide_flyout,
-        platform::platform_key,
-        catalog_cache::read_catalog_v4_cache,
-        catalog_cache::write_catalog_cache,
-        config::get_settings,
-        config::save_settings,
-        config::recover_settings,
-        config::quit_after_settings,
-        apply_saved_language,
-        installed_apps,
-        open_official_app,
-        close_official_app
-    ]);
+    let builder =
+        builder.invoke_handler(quick_actions::restrict_invokes(tauri::generate_handler![
+            self_update::app_version,
+            self_update::self_update_check,
+            self_update::self_update_install,
+            backdrop_available,
+            flyout_painted,
+            flyout_motion_finished,
+            get_flyout_motion,
+            get_flyout_state,
+            hide_flyout,
+            platform::platform_key,
+            catalog_cache::read_catalog_v4_cache,
+            catalog_cache::write_catalog_cache,
+            config::get_settings,
+            config::save_settings,
+            config::recover_settings,
+            config::quit_after_settings,
+            apply_saved_language,
+            quick_actions::apply_quick_actions,
+            quick_actions::hide_quick_actions,
+            installed_apps,
+            open_official_app,
+            close_official_app
+        ]));
     #[cfg(windows)]
     startup_log::log_handoff();
     let app = builder
@@ -816,6 +825,7 @@ pub fn run() {
                 eprintln!("could not show Nexo: {error}");
             }
         }))
+        .plugin(quick_actions::plugin())
         .on_window_event(|window, event| {
             #[cfg(windows)]
             windows_backdrop::on_window_event(window, event);
@@ -828,7 +838,9 @@ pub fn run() {
                     }
                 },
                 || {
-                    if let Some(flyout) = window.app_handle().get_webview_window("main") {
+                    if window.label() == "main"
+                        && let Some(flyout) = window.app_handle().get_webview_window("main")
+                    {
                         hide_window(&flyout)
                     } else {
                         window.hide()
@@ -864,6 +876,11 @@ pub fn run() {
             let _window = window_builder.build()?;
             #[cfg(windows)]
             configure_dwm_window(&_window);
+            quick_actions::build_window(app)?;
+            let (shortcut, mode) = config::bootstrap_quick_actions(app.handle());
+            if let Err(error) = quick_actions::register_saved(app.handle(), &shortcut, &mode) {
+                startup_log::log(&format!("quick actions shortcut not registered: {error}"));
+            }
             let locale = config::bootstrap_locale(app.handle());
             let quit =
                 MenuItem::with_id(app, "quit", i18n::text(locale, "quit"), true, None::<&str>)?;

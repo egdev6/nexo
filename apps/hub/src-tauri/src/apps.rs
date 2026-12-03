@@ -65,6 +65,24 @@ pub(crate) fn activate_connected_menu_item(
 }
 
 #[cfg(windows)]
+#[tauri::command]
+pub(crate) fn show_connected_app(
+    window: tauri::WebviewWindow,
+    id: String,
+    generation: u64,
+    hub: tauri::State<'_, crate::ipc::Hub>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    crate::quick_actions::authorize(crate::quick_actions::LABEL, window.label())?;
+    if hub.show_responsive(&id, generation) {
+        Ok(())
+    } else {
+        let locale = crate::config::bootstrap_locale(window.app_handle());
+        Err(crate::i18n::text(locale, "unavailable").into())
+    }
+}
+
+#[cfg(windows)]
 fn official_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
     let text = crate::catalog_cache::read_catalog_v4_cache(app)?
         .ok_or_else(|| "nexo.appNoCatalog".to_string())?;

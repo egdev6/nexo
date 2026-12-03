@@ -26,6 +26,21 @@
         "windowEffects": {
           "effects": ["mica", "acrylic"]
         }
+      },
+      {
+        "label": "quick-actions",
+        "title": "Nexo",
+        "create": false,
+        "width": 760,
+        "height": 520,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "shadow": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "transparent": true
       }
     ],
     "security": {
