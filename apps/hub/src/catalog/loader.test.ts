@@ -59,7 +59,20 @@ describe('v4 catalog loader', () => {
     const store = cache(valid);
     const invalid = structuredClone(v4);
     invalid.apps[0].platforms['darwin-aarch64']!.version = '1.2';
-    for (const text of ['{', JSON.stringify(invalid), ...[1, 2, 3].map((schemaVersion) => JSON.stringify({ schemaVersion, apps: [] }))]) {
+    const invalidActions = structuredClone(v4);
+    // This Windows-only app is not projected, but its duplicate action IDs still invalidate the feed.
+    Object.assign(invalidActions.apps[1], {
+      actions: [
+        { id: 'pause', label: 'Pause' },
+        { id: 'pause', label: 'Pause timer' },
+      ],
+    });
+    for (const text of [
+      '{',
+      JSON.stringify(invalid),
+      JSON.stringify(invalidActions),
+      ...[1, 2, 3].map((schemaVersion) => JSON.stringify({ schemaVersion, apps: [] })),
+    ]) {
       const result = await loadCatalog(endpoint, store, fetchResponse(text), 'darwin-aarch64');
       expect(result).toEqual({ status: 'error', stale: true, reason: 'response', catalog: parity.projections['darwin-aarch64'] });
       expect(store.write).not.toHaveBeenCalled();

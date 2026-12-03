@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import actionFixtures from '../../../../crates/nexo-catalog/fixtures/actions-v4.json';
 import full from '../../../../crates/nexo-catalog/fixtures/full.json';
 import minimal from '../../../../crates/nexo-catalog/fixtures/minimal.json';
 import parity from '../../../../crates/nexo-catalog/fixtures/parity.json';
@@ -155,6 +156,47 @@ it.each(parityV4.cases)('v4 shared validation: $name', (test) => {
   const document = parityDocument({ ...test, base: 'v4' }, v4);
   if (test.valid) expect(parseCatalogV4(document)).toEqual(document);
   else expect(() => parseCatalogV4(document)).toThrow('Invalid catalog');
+});
+
+function withActions(actions: unknown) {
+  // IDs may repeat across apps, but not within an app's actions array.
+  return { ...v4, apps: v4.apps.map((app) => ({ ...app, actions })) };
+}
+
+const actionsAtLimits = Array.from({ length: 20 }, (_, n) => ({
+  id: `action-${n}`,
+  label: '🧪'.repeat(60),
+  group: '🧪'.repeat(40),
+  icon: '🧪'.repeat(32),
+}));
+
+it.each([
+  { name: 'declared metadata and opaque protocol IDs', actions: actionFixtures.valid },
+  { name: 'an empty list', actions: [] },
+  { name: '20 actions at the Unicode length limits', actions: actionsAtLimits },
+])('v4 retains $name through platform projection', ({ actions }) => {
+  const document = withActions(actions);
+  const parsed = parseCatalogV4(document);
+  expect(parsed).toEqual(document);
+  expect(projectCatalogV4(parsed, 'windows-x86_64').apps.map((app) => app.actions)).toEqual([actions, actions]);
+  expect(projectCatalogV4(parsed, 'darwin-aarch64').apps.map((app) => app.actions)).toEqual([actions]);
+});
+
+it.each(actionFixtures.invalid)('v4 rejects malformed actions: $name', ({ actions }) => {
+  expect(() => parseCatalogV4(withActions(actions))).toThrow('Invalid catalog');
+});
+
+it('v4 rejects 21 actions', () => {
+  expect(() => parseCatalogV4(withActions([...actionsAtLimits, { id: 'extra', label: 'Extra' }]))).toThrow('Invalid catalog');
+});
+
+it.each([
+  ['label', 61],
+  ['group', 41],
+  ['icon', 33],
+] as const)('v4 rejects an overlong action %s', (field, length) => {
+  const [first, ...rest] = actionsAtLimits;
+  expect(() => parseCatalogV4(withActions([{ ...first, [field]: '🧪'.repeat(length) }, ...rest]))).toThrow('Invalid catalog');
 });
 
 it.each(Object.entries(parityV4.projections))('v4 shared projection for %s', (platform, expected) => {

@@ -53,6 +53,97 @@ fn shared_v4_corpus_pins_validation_and_platform_projections() {
     assert!(project_catalog_v4(&catalog, "unsupported").apps.is_empty());
 }
 
+fn with_actions(actions: &Value) -> Value {
+    let mut document: Value = serde_json::from_str(include_str!("../fixtures/v4.json")).unwrap();
+    // Both apps may reuse the same item IDs, since the ID scope is the app.
+    for app in document["apps"].as_array_mut().unwrap() {
+        app["actions"] = actions.clone();
+    }
+    document
+}
+
+fn assert_actions_round_trip(actions: &Value) {
+    let document = with_actions(actions);
+    let parsed = parse_catalog_v4(&document.to_string()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), document);
+    for (platform, count) in [("windows-x86_64", 2), ("darwin-aarch64", 1)] {
+        let projected = serde_json::to_value(project_catalog_v4(&parsed, platform)).unwrap();
+        let apps = projected["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), count);
+        for app in apps {
+            assert_eq!(app["actions"], *actions);
+        }
+    }
+}
+
+fn actions_at_limits() -> Value {
+    Value::Array(
+        (0..20)
+            .map(|n| {
+                json!({
+                    "id": format!("action-{n}"),
+                    "label": "🧪".repeat(60),
+                    "group": "🧪".repeat(40),
+                    "icon": "🧪".repeat(32),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn shared_v4_actions_accept_metadata_and_empty_lists() {
+    let fixture: Value = serde_json::from_str(include_str!("../fixtures/actions-v4.json")).unwrap();
+    assert_actions_round_trip(&fixture["valid"]);
+    assert_actions_round_trip(&json!([]));
+}
+
+#[test]
+fn shared_v4_actions_reject_invalid_lists() {
+    let fixture: Value = serde_json::from_str(include_str!("../fixtures/actions-v4.json")).unwrap();
+    for case in fixture["invalid"].as_array().unwrap() {
+        let error = parse_catalog_v4(&with_actions(&case["actions"]).to_string()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            case["error"]
+                .as_str()
+                .unwrap_or("malformed catalog or missing field"),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn v4_accepts_twenty_actions_at_the_unicode_length_limits() {
+    assert_actions_round_trip(&actions_at_limits());
+}
+
+#[test]
+fn v4_rejects_twenty_one_actions() {
+    let mut actions = actions_at_limits();
+    actions
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "extra", "label": "Extra"}));
+    let error = parse_catalog_v4(&with_actions(&actions).to_string()).unwrap_err();
+    assert_eq!(error.to_string(), "too many catalog actions");
+}
+
+#[test]
+fn v4_rejects_overlong_action_strings() {
+    for (field, limit) in [("label", 60), ("group", 40), ("icon", 32)] {
+        let mut actions = actions_at_limits();
+        actions[0][field] = json!("🧪".repeat(limit + 1));
+        let error = parse_catalog_v4(&with_actions(&actions).to_string()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "catalog action text exceeds its length limit",
+            "{field}"
+        );
+    }
+}
+
 #[test]
 fn v4_requires_valid_data_on_every_platform_even_when_not_projected() {
     let mut document: Value = serde_json::from_str(include_str!("../fixtures/v4.json")).unwrap();

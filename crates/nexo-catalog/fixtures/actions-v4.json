@@ -1,0 +1,26 @@
+{
+  "valid": [
+    { "id": "new-capture", "label": "New capture", "icon": "future-capture", "group": "Capture" },
+    { "id": "Timer:Pause_2", "label": "Pause timer" }
+  ],
+  "invalid": [
+    { "name": "null list", "actions": null },
+    { "name": "non-array list", "actions": {} },
+    { "name": "non-object item", "actions": [null] },
+    { "name": "positional item instead of object", "actions": [["pause", "Pause", "play", "Playback"]] },
+    { "name": "missing id", "actions": [{ "label": "Pause" }] },
+    { "name": "non-string id", "actions": [{ "id": 1, "label": "Pause" }] },
+    { "name": "missing label", "actions": [{ "id": "pause" }] },
+    { "name": "non-string label", "actions": [{ "id": "pause", "label": 1 }] },
+    { "name": "null icon", "actions": [{ "id": "pause", "label": "Pause", "icon": null }] },
+    { "name": "non-string icon", "actions": [{ "id": "pause", "label": "Pause", "icon": true }] },
+    { "name": "null group", "actions": [{ "id": "pause", "label": "Pause", "group": null }] },
+    { "name": "non-string group", "actions": [{ "id": "pause", "label": "Pause", "group": 1 }] },
+    { "name": "unknown property", "actions": [{ "id": "pause", "label": "Pause", "enabled": true }] },
+    {
+      "name": "duplicate id with a different label",
+      "actions": [{ "id": "pause", "label": "Pause" }, { "id": "pause", "label": "Pause timer" }],
+      "error": "duplicate action id"
+    }
+  ]
+}
