@@ -336,3 +336,56 @@ fn closing_the_widget_hides_it_without_destroying_it() {
     );
     assert_eq!(*operations.borrow(), ["prevent", "hide"]);
 }
+
+#[test]
+fn accepts_every_accelerator_the_settings_recorder_can_produce() {
+    for shortcut in [
+        "Ctrl+Alt+Space",
+        "Ctrl+Shift+A",
+        "Alt+1",
+        "Ctrl+Numpad0",
+        "Ctrl+NumpadAdd",
+        "Ctrl+NumpadEnter",
+        "Ctrl+NumpadDecimal",
+        "Ctrl+NumpadDivide",
+        "Ctrl+NumpadMultiply",
+        "Ctrl+NumpadSubtract",
+        "Ctrl+NumpadEqual",
+        "Ctrl+Backquote",
+        "Ctrl+Backslash",
+        "Ctrl+BracketLeft",
+        "Ctrl+BracketRight",
+        "Ctrl+Comma",
+        "Ctrl+Equal",
+        "Ctrl+Minus",
+        "Ctrl+Period",
+        "Ctrl+Quote",
+        "Ctrl+Semicolon",
+        "Ctrl+Slash",
+        "Ctrl+ArrowDown",
+        "Ctrl+ArrowLeft",
+        "Ctrl+ArrowRight",
+        "Ctrl+ArrowUp",
+        "Ctrl+Backspace",
+        "Ctrl+Delete",
+        "Ctrl+End",
+        "Ctrl+Enter",
+        "Ctrl+Home",
+        "Ctrl+Insert",
+        "Ctrl+PageDown",
+        "Ctrl+PageUp",
+        "Ctrl+Pause",
+        "Ctrl+PrintScreen",
+        "Ctrl+Tab",
+        "Ctrl+F1",
+        "Ctrl+F24",
+        "Super+K",
+        "Ctrl+Alt+Shift+Super+Z",
+        "Shift+9",
+    ] {
+        assert!(
+            matches!(Binding::parse(shortcut, "press"), Ok(Some(_))),
+            "{shortcut}"
+        );
+    }
+}
