@@ -45,7 +45,7 @@
 - T4 (S1, S5) Widget UI in React: `src/quick-actions/**`, main.tsx branch by window label, ring/beam/list, keyboard, states, tests — worker B mx7l93sr-3-xfxi/mx7m2767-5-0ui2 — commit: 2e97995 — status: done (automated; visual Windows check pending)
 - T5 (S1-S5) Seam check, docs (protocol.md action source, README), native Windows check, PR — parent — commits: 2e97995 (docs), 6cc34bf (startup wiring), this commit — status: done except maintainer Windows check and PR (user decision)
 
-- T6 (S6-S8, S10, S11) Artboard design/nexo-widget/04-configuracion.html: Settings › Widget tab (shortcut and mode, scale with live preview, apps list with switches and per-app actions) plus widget states for empty-with-button, closed app and opening app — design — status: pending
+- T6 (S6-S8, S10, S11) Artboard design/nexo-widget/04-configuracion.html: Settings › Widget tab (shortcut and mode, scale with live preview, apps list with switches and per-app actions) plus widget states for empty-with-button, closed app and opening app — design worker mx7onooo-7-5qii — status: done, awaiting maintainer approval
 - T7 (S6, S7, S9) Native: menu cache file, command listing the apps included in Nexo with their known actions, launch-from-widget, open-widget-settings, scale-aware window size, settings changes pushed to the widget — status: pending (after T6 approval)
 - T8 (S6-S8, S10) Config fields + Settings › Widget tab (move shortcut/mode; scale slider; app and action toggles) — status: pending (after T6)
 - T9 (S6-S10) Widget: filter by config, closed-app flow, empty-state button and gear, scale — status: pending (after T6)
