@@ -14,6 +14,26 @@ pub(crate) struct CatalogApp {
     pub name: String,
     pub launchable: bool,
     pub icon_url: Option<String>,
+    pub actions: Option<Vec<nexo_catalog::CatalogAction>>,
+}
+
+impl CatalogApp {
+    pub(crate) fn installed(app: nexo_catalog::CatalogApp, launchable: bool) -> Self {
+        Self {
+            id: app.id,
+            name: app.name,
+            launchable,
+            icon_url: app.icon_url,
+            actions: app.actions,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum QuickAction {
+    Menu(Action),
+    Catalog(nexo_catalog::CatalogAction),
 }
 
 #[derive(Serialize)]
@@ -35,12 +55,18 @@ pub(crate) struct QuickActionsApp {
     launchable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon_url: Option<String>,
-    actions: Option<Vec<Action>>,
+    actions: Option<Vec<QuickAction>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     seen_at: Option<String>,
+    #[serde(skip)]
+    local_launch_id: Option<String>,
 }
 
 impl QuickActionsApp {
+    fn local_launch_id(&self) -> Option<&str> {
+        self.local_launch_id.as_deref()
+    }
+
     fn new(
         id: String,
         name: String,
@@ -58,6 +84,7 @@ impl QuickActionsApp {
             icon_url,
             actions: None,
             seen_at: None,
+            local_launch_id: None,
         }
     }
 }
@@ -69,28 +96,28 @@ fn merge_apps(
     cache: &MenuCache,
     local_icon: impl Fn(&str) -> Option<String>,
 ) -> Vec<QuickActionsApp> {
-    // Official catalog IDs are protocol IDs. Manual apps use the saved launch ID,
-    // not the table row's display ID. There is no name/path-to-protocol-ID mapping.
-    // Catalog beats local for a shared ID; a live registration provides the current name and menu.
+    // Manual apps keep the saved ID for launch and icon lookup even when the
+    // widget uses an explicit protocol ID. Catalog beats local for a shared ID.
     let mut apps = BTreeMap::new();
-    let local = local.into_iter().map(|app| {
+    for app in local {
         let icon_url = app.icon.as_ref().and_then(|_| local_icon(&app.id));
-        (app.id, app.name, Source::Local, true, icon_url)
-    });
-    let catalog = catalog.into_iter().map(|app| {
-        (
-            app.id,
+        let id = app.protocol_id.unwrap_or_else(|| app.id.clone());
+        let mut row = QuickActionsApp::new(id.clone(), app.name, Source::Local, true, icon_url);
+        row.local_launch_id = Some(app.id);
+        apps.insert(id, row);
+    }
+    for app in catalog {
+        let mut row = QuickActionsApp::new(
+            app.id.clone(),
             app.name,
             Source::Catalog,
             app.launchable,
             app.icon_url,
-        )
-    });
-    for (id, name, source, launchable, icon_url) in local.chain(catalog) {
-        apps.insert(
-            id.clone(),
-            QuickActionsApp::new(id, name, source, launchable, icon_url),
         );
+        row.actions = app
+            .actions
+            .map(|actions| actions.into_iter().map(QuickAction::Catalog).collect());
+        apps.insert(app.id, row);
     }
     for entry in connected {
         let id = entry.app.id;
@@ -101,11 +128,19 @@ fn merge_apps(
         app.name = name;
         app.connected = true;
         app.responsive = entry.responsive;
-        app.actions = Some(entry.menu.iter().map(Action::from).collect());
+        app.actions = Some(
+            entry
+                .menu
+                .iter()
+                .map(Action::from)
+                .map(QuickAction::Menu)
+                .collect(),
+        );
     }
-    for app in apps.values_mut().filter(|app| !app.connected) {
+    // An empty live or declared list is authoritative, not a cache miss.
+    for app in apps.values_mut().filter(|app| app.actions.is_none()) {
         if let Some(menu) = cache.apps.get(&app.id) {
-            app.actions = Some(menu.items.clone());
+            app.actions = Some(menu.items.iter().cloned().map(QuickAction::Menu).collect());
             app.seen_at = Some(menu.seen_at.clone());
         }
     }
@@ -172,7 +207,8 @@ pub(crate) async fn launch_quick_actions_app(
             // The original command still authorizes reads only via main and
             // revalidates the saved executable. The widget supplies an ID, never a path.
             let main = app.get_webview_window("main").ok_or(LAUNCH_FAILED)?;
-            crate::local_apps::windows::local_app_open(app, main, id).await
+            let local_id = target.local_launch_id().ok_or(NOT_LAUNCHABLE)?;
+            crate::local_apps::windows::local_app_open(app, main, local_id.to_owned()).await
         }
         Source::Connected => return Err(NOT_LAUNCHABLE.into()),
     }

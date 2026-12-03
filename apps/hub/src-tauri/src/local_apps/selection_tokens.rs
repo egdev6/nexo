@@ -1,6 +1,6 @@
 //! Only native selections enter this short-lived, in-memory dialog session.
 use super::{
-    ExecutableFs, Picker, Selection,
+    AppDetails, ExecutableFs, Picker, Selection,
     icons::{self, IconFs, IconPicker},
 };
 use crate::config::Store;
@@ -135,11 +135,11 @@ impl PendingSelections {
         store: &Store,
         fs: &impl IconFs,
         token: &str,
-        name: &str,
+        details: AppDetails<'_>,
         icon_token: Option<&str>,
         now: Instant,
     ) -> Result<Selection, String> {
-        let name = super::valid_name(name)?;
+        let details = details.validate()?;
         let executable = self
             .executable
             .as_ref()
@@ -165,7 +165,7 @@ impl PendingSelections {
             .as_ref()
             .map(|icon| icons::save_valid_icon(fs, &icon.bytes, icon.extension))
             .transpose()?;
-        match super::save_new(store, executable, name, icon_name.clone()) {
+        match super::save_new(store, executable, details, icon_name.clone()) {
             Ok(saved) => Ok(saved),
             Err(error) => {
                 icons::delete_owned(fs, icon_name.as_deref())

@@ -261,6 +261,35 @@ it('only adds and removes the selected action id from an enabled app’s disable
   expect(alerts.getAttribute('aria-checked')).toBe('true');
 });
 
+it('toggles a declared catalog action without waiting for the app to connect', async () => {
+  const actions = [{ id: 'queue', label: 'Abrir cola', icon: 'list', group: 'Publicaciones' }];
+  listedApps = [{ ...connectedApp, connected: false, responsive: false, actions }];
+  const entry = { id: 'antena', enabled: true, disabledActions: [] };
+  stored.quickActionsApps = [entry];
+  await openWidgetSettings();
+  const action = await screen.findByRole('switch', { name: 'Mostrar «Abrir cola» en el widget' });
+  expect(action.getAttribute('aria-checked')).toBe('true');
+  expect(screen.queryByText('Abre la app una vez para ver sus acciones.')).toBeNull();
+  expect(listCalls()).toEqual([['quick_actions_apps']]);
+  expect(saveCalls()).toEqual([]);
+
+  fireEvent.click(action);
+  const disabled = [{ ...entry, disabledActions: ['queue'] }];
+  await waitFor(() => expect(saveCalls()).toEqual([['save_settings', { patch: { quickActionsApps: disabled } }]]));
+  expect(action.getAttribute('aria-checked')).toBe('false');
+  expect(stored.quickActionsApps).toEqual(disabled);
+
+  fireEvent.click(action);
+  await waitFor(() =>
+    expect(saveCalls()).toEqual([
+      ['save_settings', { patch: { quickActionsApps: disabled } }],
+      ['save_settings', { patch: { quickActionsApps: [entry] } }],
+    ]),
+  );
+  expect(action.getAttribute('aria-checked')).toBe('true');
+  expect(stored.quickActionsApps).toEqual([entry]);
+});
+
 it('shows unknown, empty and last-seen action states with the source and connection state', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-18T12:00:00Z'));
   listedApps = [

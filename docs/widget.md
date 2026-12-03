@@ -87,13 +87,23 @@ Stored in the hub's `config.json` (version 4; additive fields with safe defaults
   and at most 64 disabled ids per app.
 
 **Apps included in Nexo** (what Settings › Widget lists): installed official catalog apps, local apps and
-connected apps, keyed by the protocol `app.id`. A catalog id is the protocol id. A local app added by hand
-keeps its own id, and nothing links it to a connected app that registers with a different id.
+connected apps. A catalog app uses its protocol `app.id`. When adding a local app or opening its Rename
+form in Settings › Local apps, you can enter its **Protocol ID** (1–128 characters, only lowercase
+`[a-z0-9-]`). The widget then uses that ID even while the app is closed, merging the local entry with a
+matching live connection. Launching the local entry still uses the saved executable. An installed catalog
+app takes precedence if it shares the ID. Leave the field blank, or clear it and save, to use the local
+app's own ID instead.
+
+**Action sources**: Settings › Widget uses the live menu when connected. Otherwise it uses the installed
+app's catalog v4 `actions`, if declared, then the last cached menu. An explicitly empty list is
+authoritative. Catalog actions can be toggled before the app has ever connected; declared `icon` and
+`group` values are exposed in the action data, but the widget does not render them yet. Local apps rely
+on their live or cached menu.
 
 **Menu cache**: `quick-actions-menus.json` in the app config directory stores the last menu seen for each
 app (`{ version: 1, apps: { <id>: { name, items: [{ id, label }], seenAt } } }`). It is written only when
-an app's menu changes, can be rebuilt at any time, and is ignored when unreadable. It lets the user toggle
-actions of a closed app. An app that has never connected shows "Open the app once to see its actions."
+an app's menu changes, can be rebuilt at any time, and is ignored when unreadable. Only when no action
+source is available does Settings prompt you to open the app once to see its actions.
 
 ### What the current protocol covers
 
@@ -102,7 +112,7 @@ actions of a closed app. An app that has never connected shows "Open the app onc
 | List an app's actions while it runs | `menu {items}` | — |
 | Run an action | `action {item_id}` | — |
 | Open or focus an app | `show` | — |
-| Know an app's actions while it is closed | No; the hub caches the last `menu` | A declared action manifest (catalog or package) |
+| Know an app's actions while it is closed | Hub uses catalog v4 declarations or the last cached `menu` | — |
 | Run an action on a closed app | No; the widget opens the app first | Queue-and-deliver after register, or launch arguments |
 | Action icons, groups or order hints | No | Optional item metadata |
 | Action results (success, error) | No | An acknowledgement message |
@@ -112,9 +122,5 @@ actions of a closed app. An app that has never connected shows "Open the app onc
 1. **Running an action on a closed app**: should the hub launch the app and deliver the action once it
    registers (with a timeout), should the app accept it as a launch argument, or should it remain
    open-only?
-2. **A declared action manifest**: where actions that are known without running the app should live
-   (catalog entry, app package, or the cache alone), and how they are versioned.
-3. **Action feedback**: whether the app acknowledges an `action` with a result the widget can show.
-4. **Item metadata**: optional icon, group and suggested order for menu items.
-5. **Identity of local apps**: how a local app added by hand declares the protocol id it will register
-   with, so its tile and its connection merge.
+2. **Action feedback**: whether the app acknowledges an `action` with a result the widget can show.
+3. **Item metadata**: optional icon, group and suggested order for live menu items.

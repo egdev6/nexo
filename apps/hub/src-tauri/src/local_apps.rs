@@ -1,5 +1,5 @@
 //! User-selected executables only. Paths never come from command arguments.
-use crate::config::{LocalApp, Settings, Store};
+use crate::config::{LocalApp, Settings, Store, valid_local_protocol_id};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,6 +36,32 @@ trait Launcher {
 pub(crate) struct Selection {
     app: LocalApp,
     duplicate: bool,
+}
+
+struct AppDetails<'a> {
+    name: &'a str,
+    protocol_id: Option<&'a str>,
+}
+
+impl<'a> AppDetails<'a> {
+    #[cfg(test)]
+    fn named(name: &'a str) -> Self {
+        Self {
+            name,
+            protocol_id: None,
+        }
+    }
+
+    fn validate(self) -> Result<Self, String> {
+        let name = valid_name(self.name)?;
+        if self
+            .protocol_id
+            .is_some_and(|id| !valid_local_protocol_id(id))
+        {
+            return Err("nexo.local.invalidProtocolId".into());
+        }
+        Ok(Self { name, ..self })
+    }
 }
 
 // Parse Windows paths even in the fake-backed tests on other platforms. Never
@@ -140,17 +166,17 @@ fn add(
     let executable = validate_executable(fs, &path)?;
     let filename = executable.rsplit('\\').next().expect("validated filename");
     let name = valid_name(filename.rsplit_once('.').expect("validated extension").0)?;
-    save_new(store, executable.clone(), name, None).map(Some)
+    save_new(store, executable.clone(), AppDetails::named(name), None).map(Some)
 }
 
 // All manual additions use the same ID, duplicate detection and config mutation.
 fn save_new(
     store: &Store,
     executable: String,
-    name: &str,
+    details: AppDetails<'_>,
     icon: Option<String>,
 ) -> Result<Selection, String> {
-    let name = valid_name(name)?.to_owned();
+    let details = details.validate()?;
     store.mutate_local_apps(|entries, settings| {
         let id = loop {
             let nanos = SystemTime::now()
@@ -171,9 +197,10 @@ fn save_new(
         };
         let app = LocalApp {
             id,
-            name,
+            name: details.name.to_owned(),
             executable,
             icon,
+            protocol_id: details.protocol_id.map(str::to_owned),
         };
         let result = selection(app.clone(), settings);
         entries.push(json!(app));
@@ -181,8 +208,8 @@ fn save_new(
     })
 }
 
-fn update(store: &Store, id: &str, name: &str) -> Result<Selection, String> {
-    let name = valid_name(name)?.to_owned();
+fn update(store: &Store, id: &str, details: AppDetails<'_>) -> Result<Selection, String> {
+    let details = details.validate()?;
     store.mutate_local_apps(|entries, settings| {
         let index = entry_index(entries, settings, id)?;
         let mut app = settings
@@ -191,11 +218,15 @@ fn update(store: &Store, id: &str, name: &str) -> Result<Selection, String> {
             .find(|app| app.id == id)
             .expect("entry checked")
             .clone();
-        app.name = name;
-        entries[index]
-            .as_object_mut()
-            .ok_or("nexo.local.refused")?
-            .insert("name".into(), json!(app.name));
+        app.name = details.name.to_owned();
+        app.protocol_id = details.protocol_id.map(str::to_owned);
+        let entry = entries[index].as_object_mut().ok_or("nexo.local.refused")?;
+        entry.insert("name".into(), json!(app.name));
+        if let Some(protocol_id) = &app.protocol_id {
+            entry.insert("protocolId".into(), json!(protocol_id));
+        } else {
+            entry.remove("protocolId");
+        }
         Ok(selection(app, settings))
     })
 }

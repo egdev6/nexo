@@ -89,9 +89,9 @@ export interface QuickActionsApp {
   launchable: boolean;
   /** Catalog icon URL or a validated local PNG/ICO data URL. */
   iconUrl?: string;
-  /** Known menu items (live when connected, else last seen); null = never seen. */
-  actions: { id: string; label: string }[] | null;
-  /** RFC 3339 time the cached actions were last seen; absent when live or unknown. */
+  /** Live menu, then catalog declarations, then cached actions; null if unknown. */
+  actions: { id: string; label: string; icon?: string; group?: string }[] | null;
+  /** RFC 3339 time the cached actions were last seen; only present for cached actions. */
   seenAt?: string;
 }
 

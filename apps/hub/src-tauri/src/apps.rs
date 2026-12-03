@@ -203,11 +203,8 @@ pub(crate) fn quick_actions_catalog(
         .into_iter()
         .zip(observations)
         .filter(|(_, observed)| observed.state == InstallState::Installed)
-        .map(|(app, observed)| crate::quick_actions_apps::CatalogApp {
-            id: app.id,
-            name: app.name,
-            launchable: observed.can_open,
-            icon_url: app.icon_url,
+        .map(|(app, observed)| {
+            crate::quick_actions_apps::CatalogApp::installed(app, observed.can_open)
         })
         .collect()
 }

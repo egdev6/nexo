@@ -89,7 +89,7 @@ impl Fixture {
             .unwrap()
             .app
             .id;
-        local_apps::update(&self.store, &id, name).unwrap();
+        local_apps::update(&self.store, &id, local_apps::AppDetails::named(name)).unwrap();
         id
     }
     fn list(
@@ -215,7 +215,7 @@ fn a_manual_record_changed_during_inspection_cannot_return_stale_rows() {
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         f.lock
             .with_store(&f.store, |store| {
-                local_apps::update(store, &manual, "Changed")
+                local_apps::update(store, &manual, local_apps::AppDetails::named("Changed"))
             })
             .unwrap();
         resume_tx.send(()).unwrap();

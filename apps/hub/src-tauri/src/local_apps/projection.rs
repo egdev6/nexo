@@ -20,6 +20,8 @@ pub(crate) struct LocalRow {
     icon_path: Option<String>,
     executable: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    protocol_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     duplicate_of: Option<String>,
 }
 
@@ -80,6 +82,7 @@ pub(super) fn list(
             origin: LocalOrigin::Manual { id: app.id.clone() },
             icon_path: app.icon.as_deref().and_then(icon),
             executable: app.executable.clone(),
+            protocol_id: app.protocol_id.clone(),
             duplicate_of: None,
         })
         .collect();

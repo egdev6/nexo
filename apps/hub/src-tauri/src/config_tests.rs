@@ -861,6 +861,65 @@ fn unrelated_patch_preserves_local_record_metadata_and_rejected_entries() {
 }
 
 #[test]
+fn local_protocol_id_survives_a_settings_round_trip_without_changing_legacy_rows() {
+    use serde_json::json;
+
+    let f = Fixture::new();
+    let old = json!({"id":"manual-1", "name":"Old", "executable":"C:\\old.exe", "icon":null});
+    let linked = json!({
+        "id":"manual-2", "name":"Linked", "executable":"C:\\linked.exe", "icon":null,
+        "protocolId":"linked-app"
+    });
+    let local = json!([old, linked]);
+    f.write(&json!({"version":3, "localApps":local}).to_string());
+    let before = f.raw();
+    let initial = f.store.read();
+    assert_eq!(initial.state, FileState::Ready);
+    assert_eq!(
+        serde_json::to_value(initial.settings).unwrap()["localApps"],
+        local
+    );
+    assert_eq!(f.raw(), before);
+
+    let patched = f
+        .store
+        .patch(Patch {
+            compact: Some(true),
+            ..Patch::default()
+        })
+        .unwrap();
+    assert!(patched.compact);
+    assert_eq!(serde_json::to_value(patched).unwrap()["localApps"], local);
+    let reloaded = f.store.read().settings;
+    assert!(reloaded.compact);
+    assert_eq!(serde_json::to_value(reloaded).unwrap()["localApps"], local);
+}
+
+#[test]
+fn malformed_optional_protocol_ids_do_not_drop_legacy_launch_records() {
+    use serde_json::json;
+
+    let f = Fixture::new();
+    for invalid_id in [
+        json!(""),
+        json!("Wrong_id"),
+        json!("a".repeat(129)),
+        json!(true),
+    ] {
+        let row = json!({"id":"manual-1", "name":"Old", "executable":"C:\\old.exe", "icon":null});
+        let mut malformed = row.clone();
+        malformed["protocolId"] = invalid_id;
+        f.write(&json!({"version":4, "localApps":[malformed]}).to_string());
+        let before = f.raw();
+        assert_eq!(
+            serde_json::to_value(f.store.read().settings).unwrap()["localApps"],
+            json!([row])
+        );
+        assert_eq!(f.raw(), before);
+    }
+}
+
+#[test]
 fn generic_settings_patch_rejects_local_executable_associations() {
     use serde_json::json;
 
