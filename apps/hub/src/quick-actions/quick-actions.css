@@ -1,0 +1,143 @@
+.quick-actions {
+  --qa-radius: min(calc(var(--space-24) + var(--space-12)), 22vmin);
+  --qa-tile-size: var(--space-20);
+  --qa-panel-offset: calc(var(--qa-radius) + var(--qa-tile-size) / 2 + var(--space-4));
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  outline: none;
+}
+
+.quick-actions-halo,
+.quick-actions-track,
+.quick-actions-core {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+
+.quick-actions-halo {
+  inline-size: calc(2 * (var(--qa-radius) + var(--qa-tile-size)));
+  background: radial-gradient(circle closest-side, transparent 22%, var(--color-surface-overlay) 62%, transparent);
+}
+
+.quick-actions-track {
+  inline-size: calc(2 * var(--qa-radius));
+  border: var(--border-width) solid var(--color-border-hairline-strong);
+  border-radius: var(--radius-full);
+}
+
+.quick-actions-core {
+  inline-size: min(calc(var(--space-24) + var(--space-2)), 17vmin);
+  display: grid;
+  place-items: center;
+}
+
+.quick-actions-core img {
+  inline-size: 46%;
+  display: block;
+}
+
+.quick-actions-beam {
+  --qa-cos: cos(var(--qa-angle));
+  --qa-sin: sin(var(--qa-angle));
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  transform: matrix(var(--qa-cos), var(--qa-sin), calc(-1 * var(--qa-sin)), var(--qa-cos), 0, 0);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.quick-actions-beam-base { stroke: var(--color-border-hairline-strong); }
+.quick-actions-beam-tip { stroke: var(--hub-accent); }
+
+.quick-actions-wheel {
+  position: absolute;
+  inset: 0;
+  outline: none;
+}
+
+.quick-actions-tile {
+  position: absolute;
+  left: calc(50% + var(--qa-radius) * cos(var(--qa-angle)));
+  top: calc(50% + var(--qa-radius) * sin(var(--qa-angle)));
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  inline-size: var(--qa-tile-size);
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border-hairline-strong);
+  border-radius: var(--radius-xl);
+  background: var(--gradient-glass-card), var(--color-surface-overlay);
+  backdrop-filter: blur(var(--blur-glass));
+  box-shadow: var(--shadow-edge-strong), var(--shadow-elev-2);
+  transition: scale var(--duration-fast) var(--ease-out), border-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+
+.quick-actions-tile[data-selected] {
+  z-index: 1;
+  scale: 1.08;
+  border-color: var(--hub-accent);
+  box-shadow: var(--shadow-glow-active), var(--shadow-elev-2);
+}
+
+.quick-actions-wheel:focus-visible .quick-actions-tile[data-selected],
+.quick-actions-list:focus-visible:not([aria-activedescendant]) {
+  outline: var(--focus-width) solid var(--color-focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.quick-actions-dot {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: grid;
+  pointer-events: none;
+}
+
+.quick-actions-panel {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  translate: 0 -50%;
+  inline-size: min(calc(var(--space-24) * 3.25), calc(50% - var(--qa-panel-offset) - var(--space-2)));
+  overflow-wrap: anywhere;
+}
+
+.quick-actions-panel[data-side="right"] { left: calc(50% + var(--qa-panel-offset)); }
+.quick-actions-panel[data-side="left"] { right: calc(50% + var(--qa-panel-offset)); }
+
+.quick-actions-list {
+  display: grid;
+  gap: var(--space-1);
+  max-block-size: 40dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.quick-actions-control { inline-size: 100%; min-inline-size: 0; }
+
+.quick-actions-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: start;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+
+.quick-actions-keys { white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  .quick-actions-beam,
+  .quick-actions-tile { transition: none; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .quick-actions-halo { display: none; }
+  .quick-actions-tile { background: var(--color-surface-2); backdrop-filter: none; }
+}
