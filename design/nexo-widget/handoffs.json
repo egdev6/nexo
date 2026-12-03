@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-anillo-y-lista.html",
+  "handoffs": {
+    "03-anillo-y-lista.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-03T13:18:28.225Z",
+      "startedAt": "2026-12-03T13:20:56.001Z",
+      "implementedAt": null,
+      "note": "Corte mínimo de #76: ventana radial en el cursor, atajo y modo configurables, apps conectadas con sus acciones de menu reales."
+    }
+  }
+}

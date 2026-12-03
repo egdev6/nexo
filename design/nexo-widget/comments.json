@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "3oz7p9rb",
+      "file": "03-anillo-y-lista.html",
+      "selector": "#radial > div:nth-of-type(2) > svg",
+      "excerpt": "",
+      "comment": "Me gusta esta propuesta. me falla un poco el aspecto, modernizalo un poco. El elemento central podría ir con el logo de nexo por defecto pero ser personalizable por el usuario. podría tener fondo transparente en el medio, logo encima y el haz de alrededor del color personalizado, igual que los hover de las apps.",
+      "createdAt": "2026-12-03T13:14:37.921Z",
+      "status": "resolved",
+      "sentAt": "2026-12-03T13:14:37.986Z",
+      "resolvedAt": "2026-12-03T13:16:52.479Z",
+      "resolution": "Estilo de cristal moderno; el centro es transparente, con el logo de Nexo por defecto (o iniciales o imagen propia) y un haz que apunta a la app activa; el haz y el realce de las apps usan el color de acento, elegible en el panel."
+    }
+  ]
+}
