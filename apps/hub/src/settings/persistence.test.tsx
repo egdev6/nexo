@@ -364,8 +364,9 @@ it('saves and applies just the changed shortcut or mode, and preserves them on o
   expect(within(panel).getByText('El atajo abre el widget; eliges con clic o teclado.')).toBeTruthy();
   expect(within(panel).getByText('Mantén el atajo, apunta a una acción y suelta para ejecutarla.')).toBeTruthy();
   expect(within(group).getByRole('radio', { name: 'Pulsar para abrir' }).getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(within(panel).getByRole('button', { name: 'Grabar atajo' }));
-  fireEvent.keyDown(within(panel).getByRole('button', { name: 'Cancelar' }), { key: 'F2', code: 'F2', altKey: true });
+  const record = within(panel).getByRole('button', { name: 'Atajo' });
+  fireEvent.click(record);
+  fireEvent.keyDown(record, { key: 'F2', code: 'F2', altKey: true });
   await waitFor(() => expect(applyCalls()).toHaveLength(2));
   expect(applyCalls()[1]).toEqual(['apply_quick_actions', { shortcut: 'Alt+F2', mode: 'press' }]);
   expect(saveCalls()[0]).toEqual(['save_settings', { patch: { quickActionsShortcut: 'Alt+F2' } }]);
@@ -399,10 +400,26 @@ it('saves and applies just the changed shortcut or mode, and preserves them on o
   expect(within(panel).getByText('Sin atajo')).toBeTruthy();
 });
 
+it('rejects a captured key with no Tauri equivalent without saving or reapplying the shortcut', async () => {
+  stored.quickActionsShortcut = 'Alt+F2';
+  await openWidgetSettings();
+  const panel = within(screen.getByRole('region', { name: 'Atajo y modo' }));
+  const record = panel.getByRole('button', { name: 'Atajo' });
+  fireEvent.click(record);
+  fireEvent.keyDown(record, { key: 'BrightnessUp', code: 'BrightnessUp', ctrlKey: true });
+  await act(async () => fireEvent.blur(window));
+  expect(record.getAttribute('aria-invalid')).toBe('true');
+  expect(panel.getByText('Ese atajo no es válido. Usa un modificador y una tecla.')).toBeTruthy();
+  expect(panel.getByText('F2').tagName).toBe('KBD');
+  expect(saveCalls()).toEqual([]);
+  expect(applyCalls()).toEqual([['apply_quick_actions', { shortcut: 'Alt+F2', mode: 'press' }]]);
+  expect(stored.quickActionsShortcut).toBe('Alt+F2');
+});
+
 it.each([
   ['nexo.quickActions.invalid', 'Ese atajo no es válido. Usa un modificador y una tecla.'],
   ['nexo.quickActions.taken', 'Ese atajo ya lo usa otra aplicación. Elige otro.'],
-])('shows %s on startup and after an update without reverting the saved shortcut', async (code, message) => {
+])('shows %s on the labelled record control without reverting the saved shortcut', async (code, message) => {
   stored = { ...stored, firstRunComplete: true, showNewsOnOpen: false, quickActionsShortcut: 'Ctrl+Alt+Space' };
   const normalInvoke = bridge.invoke.getMockImplementation();
   if (!normalInvoke) throw new Error('Missing native mock');
@@ -414,19 +431,25 @@ it.each([
   await openSettings();
   tab('Widget');
   const panel = within(screen.getByRole('region', { name: 'Atajo y modo' }));
-  expect((await panel.findByRole('alert')).textContent).toBe(message);
+  const findInvalidRecord = () => panel.findByRole('button', { name: 'Atajo', description: (description) => description.includes(message) });
+  const record = await findInvalidRecord();
+  expect(panel.getByLabelText('Atajo')).toBe(record);
+  expect(record.getAttribute('aria-invalid')).toBe('true');
+  expect(panel.getByText(message).textContent).toBe(message);
   expect(stored.quickActionsShortcut).toBe('Ctrl+Alt+Space');
 
-  fireEvent.click(panel.getByRole('button', { name: 'Grabar atajo' }));
-  fireEvent.keyDown(panel.getByRole('button', { name: 'Cancelar' }), { key: 'F2', code: 'F2', altKey: true });
+  fireEvent.click(record);
+  fireEvent.keyDown(record, { key: 'F2', code: 'F2', altKey: true });
   await waitFor(() => expect(applyCalls()).toHaveLength(2));
-  expect((await panel.findByRole('alert')).textContent).toBe(message);
+  expect(await findInvalidRecord()).toBe(record);
+  expect(record.getAttribute('aria-invalid')).toBe('true');
   expect(stored.quickActionsShortcut).toBe('Alt+F2');
   expect(panel.getByText('F2').tagName).toBe('KBD');
   expect(saveCalls()).toEqual([['save_settings', { patch: { quickActionsShortcut: 'Alt+F2' } }]]);
 
   fireEvent.click(panel.getByRole('button', { name: 'Quitar' }));
-  await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
+  await waitFor(() => expect(panel.queryByText(message)).toBeNull());
+  expect(record.hasAttribute('aria-invalid')).toBe(false);
   await waitFor(() => expect(applyCalls()).toHaveLength(3));
   expect(applyCalls()[2]).toEqual(['apply_quick_actions', { shortcut: '', mode: 'press' }]);
   expect(stored.quickActionsShortcut).toBe('');
