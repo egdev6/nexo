@@ -1,0 +1,222 @@
+{
+  "description": "Shared Rust/TypeScript v5 corpus. v5 is v4 plus optional app-scoped `actions`: every case of parity-v4.json, patched onto v5.json, has the same outcome as on v4.json. The cases here are the v5-specific ones (ops: set, add, remove, duplicate as in parity.json). projections: expected flat catalog (schemaVersion 5, with actions) for v5.json resolved for each platform key.",
+  "cases": [
+    {
+      "name": "v5 full",
+      "valid": true
+    },
+    {
+      "name": "v5 app without actions",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/actions"
+        }
+      ]
+    },
+    {
+      "name": "v5 empty actions list",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "v5 actions on an app that has none yet",
+      "valid": true,
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/1/actions",
+          "value": [
+            {
+              "id": "open",
+              "label": "Open",
+              "icon": "open"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "v5 rejects schemaVersion 4",
+      "valid": false,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "name": "v5 rejects schemaVersion 6",
+      "valid": false,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 6
+        }
+      ]
+    },
+    {
+      "name": "v5 null actions",
+      "valid": false,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "v5 actions at app level only, not per platform",
+      "valid": false,
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/platforms/windows-x86_64/actions",
+          "value": [
+            {
+              "id": "pause",
+              "label": "Pause"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "projections": {
+    "windows-x86_64": {
+      "schemaVersion": 5,
+      "apps": [
+        {
+          "id": "example-app",
+          "name": "Example App",
+          "tagline": "An example for testing",
+          "description": "A fictional catalog entry.",
+          "tags": [
+            "Example",
+            "Desktop"
+          ],
+          "iconUrl": "https://example.com/icon.png",
+          "artUrl": "https://example.com/art.png",
+          "integrationLevel": "full",
+          "featured": true,
+          "links": {
+            "github": "https://github.com/example/example",
+            "youtube": "https://youtube.com/@example"
+          },
+          "news": [
+            {
+              "id": "release",
+              "title": "Example release",
+              "text": "A fictional release announcement.",
+              "publishedAt": "2025-01-02T03:04:05Z",
+              "kind": "new"
+            }
+          ],
+          "installerUrl": "https://github.com/egdev6/example/releases/download/v1.2.3/example_1.2.3_x64-setup.exe",
+          "latestJsonUrl": "https://github.com/egdev6/example/releases/download/v1.2.3/latest.json",
+          "version": "1.2.3",
+          "releasedAt": "2025-01-02T03:04:05Z",
+          "updaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2RkFBNEZCQjUwNTQxMDAKUldRQVFRVzErNlQ2UnJmZTl1MVpMWk9sUE82Skx0ZFRDZHFoNDRjTWlwU0NNYkJ2UzhwT1Z4YWQK",
+          "detection": {
+            "windows": {
+              "displayName": "Example App",
+              "publisher": "Example",
+              "executableRelativePath": "example.exe"
+            }
+          },
+          "actions": [
+            {
+              "id": "new-capture",
+              "label": "New capture",
+              "icon": "camera",
+              "group": "Capture"
+            },
+            {
+              "id": "pause",
+              "label": "Pause"
+            }
+          ]
+        },
+        {
+          "id": "windows-only",
+          "name": "Windows Only",
+          "tagline": "Only on Windows",
+          "description": "A Windows-only entry.",
+          "tags": [],
+          "iconUrl": "https://example.com/w.png",
+          "integrationLevel": "update",
+          "featured": false,
+          "news": [],
+          "installerUrl": "https://github.com/egdev6/winonly/releases/download/v0.4.0/winonly_0.4.0_x64-setup.exe",
+          "latestJsonUrl": "https://github.com/egdev6/winonly/releases/download/v0.4.0/latest.json",
+          "version": "0.4.0",
+          "releasedAt": "2025-03-04T05:06:07Z"
+        }
+      ]
+    },
+    "darwin-aarch64": {
+      "schemaVersion": 5,
+      "apps": [
+        {
+          "id": "example-app",
+          "name": "Example App",
+          "tagline": "An example for testing",
+          "description": "A fictional catalog entry.",
+          "tags": [
+            "Example",
+            "Desktop"
+          ],
+          "iconUrl": "https://example.com/icon.png",
+          "artUrl": "https://example.com/art.png",
+          "integrationLevel": "full",
+          "featured": true,
+          "links": {
+            "github": "https://github.com/example/example",
+            "youtube": "https://youtube.com/@example"
+          },
+          "news": [
+            {
+              "id": "release",
+              "title": "Example release",
+              "text": "A fictional release announcement.",
+              "publishedAt": "2025-01-02T03:04:05Z",
+              "kind": "new"
+            }
+          ],
+          "installerUrl": "https://github.com/egdev6/example/releases/download/v1.2.3/example_aarch64.dmg",
+          "latestJsonUrl": "https://github.com/egdev6/example/releases/download/v1.2.3/latest.json",
+          "version": "1.2.2",
+          "releasedAt": "2025-01-01T00:00:00Z",
+          "updaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2RkFBNEZCQjUwNTQxMDAKUldRQVFRVzErNlQ2UnJmZTl1MVpMWk9sUE82Skx0ZFRDZHFoNDRjTWlwU0NNYkJ2UzhwT1Z4YWQK",
+          "actions": [
+            {
+              "id": "new-capture",
+              "label": "New capture",
+              "icon": "camera",
+              "group": "Capture"
+            },
+            {
+              "id": "pause",
+              "label": "Pause"
+            }
+          ]
+        }
+      ]
+    },
+    "linux-x86_64": {
+      "schemaVersion": 5,
+      "apps": []
+    }
+  }
+}

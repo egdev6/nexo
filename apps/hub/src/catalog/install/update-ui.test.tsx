@@ -79,7 +79,7 @@ const catalog = (version = '2.0.0'): Catalog => ({
   }),
   schemaVersion: 4,
 });
-const unkeyedCatalog = (schemaVersion: 1 | 2 | 3 | 4 = 4, version = '2.0.0'): Catalog => {
+const unkeyedCatalog = (schemaVersion: 1 | 2 | 3 | 4 | 5 = 4, version = '2.0.0'): Catalog => {
   const result = catalog(version);
   delete result.apps[0].updaterPublicKey;
   return { ...result, schemaVersion };
@@ -230,7 +230,13 @@ it('distinguishes a verifiable update from newer unkeyed or legacy entries', () 
   expect(availableUpdate(installed(), { ...catalog(), schemaVersion: 2 })).toMatchObject({ status: 'unverifiable', version: '2.0.0' });
 });
 
-it.each([1, 2, 3, 4] as const)('explains an unkeyed v%i version without offering an update in both languages', async (schemaVersion) => {
+it('offers a verifiable update from a v5 projection and keeps its unkeyed entries unverifiable', () => {
+  expect(availableUpdate(installed(), { ...catalog(), schemaVersion: 5 })).toMatchObject({ status: 'available', version: '2.0.0' });
+  expect(availableUpdate(installed(), unkeyedCatalog(5))).toMatchObject({ status: 'unverifiable', version: '2.0.0' });
+  expect(availableUpdate(installed('2.0.0'), { ...catalog(), schemaVersion: 5 })).toBeUndefined();
+});
+
+it.each([1, 2, 3, 4, 5] as const)('explains an unkeyed v%i version without offering an update in both languages', async (schemaVersion) => {
   const fixture = unkeyedCatalog(schemaVersion);
   const { rerender, refresh } = await show(installed(), { status: 'ready', catalog: fixture });
   expect(button()).toBeNull();

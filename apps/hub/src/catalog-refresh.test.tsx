@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { defaultSettings } from './sample';
-import v4 from '../../../crates/nexo-catalog/fixtures/v4.json';
+import v5 from '../../../crates/nexo-catalog/fixtures/v5.json';
 
 const bridge = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -31,7 +31,7 @@ let stored: string | null;
 const fiveMinutes = 5 * 60 * 1000;
 function catalog(version: string) {
   return JSON.stringify({
-    schemaVersion: 4,
+    schemaVersion: 5,
     apps: [
       {
         id: 'example-app',
@@ -121,7 +121,7 @@ afterEach(() => {
 });
 
 it('hides a Windows-only app and its news on Darwin throughout the live UI', async () => {
-  const doc = structuredClone(v4);
+  const doc = structuredClone(v5);
   const timestamp = new Date(now).toISOString();
   doc.apps[0].news[0] = { id: 'darwin-news', title: 'Darwin news', text: 'Available', publishedAt: timestamp, kind: 'new' };
   doc.apps[0].platforms['darwin-aarch64']!.releasedAt = timestamp;
@@ -164,7 +164,7 @@ it('hides a Windows-only app and its news on Darwin throughout the live UI', asy
   fireEvent.click(screen.getByRole('button', { name: 'Actualizar apps' }));
   await waitFor(() => expect(bridge.fetch).toHaveBeenCalledTimes(2));
   expect(bridge.invoke.mock.calls.filter(([command]) => command === 'platform_key')).toHaveLength(1);
-  expect(bridge.fetch.mock.calls.every(([url]) => url === 'https://egdev6.github.io/nexo-catalog/v4/catalog.json')).toBe(true);
+  expect(bridge.fetch.mock.calls.every(([url]) => url === 'https://egdev6.github.io/nexo-catalog/v5/catalog.json')).toBe(true);
 });
 
 it('fetches once on first open, throttles through five minutes, then refreshes in the background', async () => {

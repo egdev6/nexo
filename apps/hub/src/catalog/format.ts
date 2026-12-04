@@ -38,8 +38,13 @@ export interface CatalogApp {
 }
 
 export interface Catalog {
-  schemaVersion: 1 | 2 | 3 | 4;
+  schemaVersion: 1 | 2 | 3 | 4 | 5;
   apps: CatalogApp[];
+}
+
+/** Projected from a platform-keyed wire document (v4 or v5), so entries can carry release keys. */
+export function isPlatformCatalog(catalog: Catalog): boolean {
+  return catalog.schemaVersion === 4 || catalog.schemaVersion === 5;
 }
 
 export interface CatalogPlatform {
@@ -50,12 +55,20 @@ export interface CatalogPlatform {
   updaterPublicKey?: string;
   detection?: NonNullable<CatalogApp['detection']>['windows'];
 }
+type PlatformApp = Omit<CatalogApp, 'installerUrl' | 'latestJsonUrl' | 'version' | 'releasedAt' | 'updaterPublicKey' | 'detection'> & {
+  platforms: Record<string, CatalogPlatform>;
+};
+/** The v4 wire document, frozen at the Nexo 0.3.0 contract: it has no `actions`. */
 export interface CatalogV4 {
   schemaVersion: 4;
-  apps: (Omit<CatalogApp, 'installerUrl' | 'latestJsonUrl' | 'version' | 'releasedAt' | 'updaterPublicKey' | 'detection'> & {
-    platforms: Record<string, CatalogPlatform>;
-  })[];
+  apps: Omit<PlatformApp, 'actions'>[];
 }
+/** The v5 wire document: v4 plus optional app-scoped `actions`. */
+export interface CatalogV5 {
+  schemaVersion: 5;
+  apps: PlatformApp[];
+}
+export type CatalogDocument = CatalogV4 | CatalogV5;
 
 function fail(): never {
   throw new Error('Invalid catalog');
@@ -280,16 +293,16 @@ function validateActions(value: unknown): void {
   }
 }
 
-/** Validate every v4 platform before projecting or caching the wire document. */
-export function parseCatalogV4(value: unknown): CatalogV4 {
+/** Shared by the v4 and v5 wire formats, so their rules cannot drift; only v5 accepts `actions`. */
+function parseWire(value: unknown, version: 4 | 5): CatalogDocument {
   const root = record(value, ['schemaVersion', 'apps']);
-  if (root.schemaVersion !== 4 || !Array.isArray(root.apps)) return fail();
+  if (root.schemaVersion !== version || !Array.isArray(root.apps)) return fail();
   const ids = new Set<string>();
   for (const entry of root.apps) {
     const app = record(
       entry,
       ['id', 'name', 'tagline', 'description', 'tags', 'integrationLevel', 'featured', 'news', 'platforms'],
-      ['iconUrl', 'artUrl', 'links', 'actions'],
+      ['iconUrl', 'artUrl', 'links', ...(version === 5 ? ['actions'] : [])],
     );
     if (ids.has(app.id as string)) fail();
     ids.add(app.id as string);
@@ -309,17 +322,47 @@ export function parseCatalogV4(value: unknown): CatalogV4 {
       parseCatalog({ schemaVersion: 3, apps: [flat] });
     }
   }
-  return value as CatalogV4;
+  return value as CatalogDocument;
+}
+
+/** Validate every v4 platform before projecting or caching the wire document. v4 rejects `actions`. */
+export function parseCatalogV4(value: unknown): CatalogV4 {
+  return parseWire(value, 4) as CatalogV4;
+}
+
+/** Validate every v5 platform and action list before projecting or caching the wire document. */
+export function parseCatalogV5(value: unknown): CatalogV5 {
+  return parseWire(value, 5) as CatalogV5;
+}
+
+/** Validate a v4 or v5 wire document, each under its own contract (the cache holds either). */
+export function parseCatalogDocument(value: unknown): CatalogDocument {
+  const version = typeof value === 'object' && value !== null ? (value as { schemaVersion?: unknown }).schemaVersion : undefined;
+  // Anything that is not v5 is judged as v4, which rejects every unsupported version.
+  return version === 5 ? parseCatalogV5(value) : parseCatalogV4(value);
+}
+
+function projectWire(apps: PlatformApp[], platformKey: string | null, schemaVersion: 4 | 5): Catalog {
+  const projected: CatalogApp[] = [];
+  if (platformKey !== null)
+    for (const { platforms, ...common } of apps) {
+      if (!Object.hasOwn(platforms, platformKey)) continue;
+      const { detection, ...fields } = platforms[platformKey];
+      projected.push({ ...common, ...fields, ...(detection === undefined ? {} : { detection: { windows: detection } }) });
+    }
+  return { schemaVersion, apps: projected };
 }
 
 /** Project only the selected platform into the flat catalog consumed by the hub. */
 export function projectCatalogV4(catalog: CatalogV4, platformKey: string | null): Catalog {
-  const apps: CatalogApp[] = [];
-  if (platformKey !== null)
-    for (const { platforms, ...common } of catalog.apps) {
-      if (!Object.hasOwn(platforms, platformKey)) continue;
-      const { detection, ...fields } = platforms[platformKey];
-      apps.push({ ...common, ...fields, ...(detection === undefined ? {} : { detection: { windows: detection } }) });
-    }
-  return { schemaVersion: 4, apps };
+  return projectWire(catalog.apps, platformKey, 4);
+}
+
+/** Like {@link projectCatalogV4}, keeping each app's `actions`. */
+export function projectCatalogV5(catalog: CatalogV5, platformKey: string | null): Catalog {
+  return projectWire(catalog.apps, platformKey, 5);
+}
+
+export function projectCatalogDocument(catalog: CatalogDocument, platformKey: string | null): Catalog {
+  return catalog.schemaVersion === 5 ? projectCatalogV5(catalog, platformKey) : projectCatalogV4(catalog, platformKey);
 }

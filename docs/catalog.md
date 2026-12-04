@@ -1,4 +1,4 @@
-# Official catalog v4
+# Official catalog (v4 and v5)
 
 The catalog is a maintainer-curated **allowlist**, not repository discovery. Schema validation
 cannot prove that a repository or asset is public. Do not publish private URLs, tokens, private
@@ -6,11 +6,25 @@ metadata or examples copied from this repository.
 
 ## Format
 
-Nexo 0.2.0 reads only `{ "schemaVersion": 4, "apps": [...] }`. The structural schema is
-`crates/nexo-catalog/catalog.schema.json`; Rust `nexo_catalog::parse_catalog_v4` and the
-TypeScript catalog parser also perform domain validation. JSON Schema alone cannot enforce uniqueness by
-ID, and format checking varies by implementation. The fixtures under `crates/nexo-catalog/fixtures/`
-are fictional test data, **not** the live catalog.
+Two wire versions are published side by side, each at its own endpoint and with the same shape,
+`{ "schemaVersion": N, "apps": [...] }`:
+
+| Version | Endpoint | Read by | Contract |
+| --- | --- | --- | --- |
+| `4` | `https://egdev6.github.io/nexo-catalog/v4/catalog.json` | Nexo 0.2.x and 0.3.x; newer releases only as a fallback | Frozen. It never gains a field. |
+| `5` | `https://egdev6.github.io/nexo-catalog/v5/catalog.json` | Releases after 0.3.x, which read it first | v4 plus the optional app-level `actions`. |
+
+**`actions` exist only in v5.** Nexo 0.3.x and earlier parse v4 with unknown fields rejected, so a v4
+document that carries `actions`, even as `[]`, makes every installed client reject the whole catalog.
+For that reason v4 stays frozen for those clients and the new field lives in a new endpoint. Publish
+both files together, with the same apps and every other field identical, and `actions` only in v5.
+A client that has to use v4 shows the same apps, only without catalog actions.
+
+The structural schema is `crates/nexo-catalog/catalog.schema.json` (versions 1 to 5). Rust
+`nexo_catalog::parse_catalog_v4` and `parse_catalog_v5` (and `parse_catalog_document`, which accepts either
+for the cache) and the TypeScript catalog parser also perform domain validation. JSON Schema alone cannot
+enforce uniqueness by ID, and format checking varies by implementation. The fixtures under
+`crates/nexo-catalog/fixtures/` are fictional test data, **not** the live catalog.
 
 Each app has these common fields:
 
@@ -24,17 +38,17 @@ Each app has these common fields:
 | `featured` | yes | Boolean metadata for the news consumer. |
 | `links` | no | Object with optional HTTPS `github` and `youtube` links. |
 | `news` | yes | App-scoped news entries; may be empty. |
-| `actions` | no | Up to 20 app-scoped actions, independent of platform. |
+| `actions` | no, v5 only | Up to 20 app-scoped actions, independent of platform. v4 rejects the field. |
 | `platforms` | yes | Nonempty object mapping platform keys to release entries. |
 
-An action has a required string `id` and `label`, and may have a string `icon` and `group`.
+In v5, an action has a required string `id` and `label`, and may have a string `icon` and `group`.
 Use the exact, case-sensitive [protocol menu item ID](protocol.md) for `id`, not the app ID.
 IDs must be unique within the app. The `label` can have up to 60 Unicode code points, the
 `group` label up to 40, and the `icon` identifier up to 32. Unknown icons render without an
 icon; they do not invalidate an action. Omit `actions` or use `[]` when no actions are
 declared. As for invalid links or detection hints, a malformed action list or entry (including
-null, duplicate IDs, or exceeded limits) rejects the **whole catalog**, not just the app or
-the field.
+null, duplicate IDs, or exceeded limits) rejects the **whole v5 document**, not just the app or
+the field; the client then falls back to v4.
 
 ```json
 {
@@ -103,21 +117,30 @@ window opened or process exited. An app's single-instance handler is responsible
 
 ## Loading, cache and trust
 
-The only feed Nexo 0.2.0 fetches, both in the webview and native installer, is
-`https://egdev6.github.io/nexo-catalog/v4/catalog.json`. It validates the complete response and
-stores only valid v4 documents in the single `catalog-v4.json` app-data cache; old cache files are
-ignored. Offline or invalid responses may use the valid cache with a stale warning; without one the
-hub offers retry. A corrupt cache is ignored and a write failure is surfaced. The native installer
-always fetches fresh data and revalidates its selection before execution; it does not authorize
-installation from cache. The loader uses an eight-second timeout, rejects redirects, and presents a
-valid empty catalog as an empty state. Browser-only design preview uses labeled sample data.
+Nexo reads the v5 feed first and the v4 feed as a fallback, both in the webview and in the native
+installer. It falls back when v5 answers but cannot be used: an HTTP error such as the 404 of a v5 that
+is not published yet, a redirect, or a document that is not a valid v5 catalog (including a v4
+document served at the v5 endpoint). The v4 response must in turn be a valid v4 document. If v5 does
+not answer at all (offline, timeout) there is no fallback, and both reads share one eight-second
+timeout. Each load starts at v5 again.
 
-The public repository continues to publish `catalog.json`, `v2/catalog.json`, and
-`v3/catalog.json` unchanged for installed Nexo 0.1.x clients. Do not replace a versioned endpoint
-in place with a newer schema. Editing a catalog updates installs on their next start without a Nexo
-release, provided the format stays compatible. GitHub Pages CORS allows the webview fetch and its
-cache policy can delay changes. The webview CSP allows catalog fetches and images only from
-`https://egdev6.github.io`.
+Nexo validates the complete response and stores only valid documents, v5 or the v4 fallback, in the
+single `catalog-v4.json` app-data cache. The name is historical, and it keeps the last valid load, so a
+v4 fallback replaces a cached v5 document and a restored v5 replaces it again. Releases that predate v5
+ignore a v5 cache like any invalid one. Old cache files are ignored. Offline or invalid responses may
+use the valid cache with a stale warning; without one the hub offers retry. A corrupt cache is ignored
+and a write failure is surfaced. The native installer always fetches fresh data and revalidates its
+selection before execution; it does not authorize installation from cache. The loader rejects
+redirects and presents a valid empty catalog as an empty state. The quick-actions widget takes catalog
+actions from the cached document, so they are available only while v5 is the last valid load.
+Browser-only design preview uses labeled sample data.
+
+The public repository continues to publish `catalog.json`, `v2/catalog.json`, `v3/catalog.json` and
+`v4/catalog.json` unchanged for installed clients, which are 0.1.x for the first three and 0.2.x and
+0.3.x for v4. Do not replace a versioned endpoint in place with a newer schema. Editing a catalog
+updates installs on their next start without a Nexo release, provided the format stays compatible.
+GitHub Pages CORS allows the webview fetch and its cache policy can delay changes. The webview CSP
+allows catalog fetches and images only from `https://egdev6.github.io`, the origin of both feeds.
 
 HTTPS and validation protect transport and shape, not publisher identity. The catalog has no
 signature, mandatory installer hashes or key rotation/revocation mechanism. The updater key is
@@ -132,6 +155,7 @@ as text; nothing is installed without confirmation.
 2. Review each inclusion and verify anonymously that the repository, installer, icon/art, updater
    endpoint and discovery destinations are intentionally public; verify platform and install mode.
 3. Add an entry to the public allowlist, run schema **and** domain validation, and publish only
-   with separate authorization.
+   with separate authorization. Publish the v4 and v5 files together: the same apps and fields, with
+   `actions` only in v5.
 4. Images and links must stay on origins allowed by the webview; adding another origin requires a
    CSP change and a Nexo release. Verify redirects and CORS after publishing.

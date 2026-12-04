@@ -5,7 +5,7 @@ import { AppSocialLinks, useExternalLinks } from '../apps/details';
 import type { CatalogViewProps, HubApp } from '../model';
 import { formatNumber, t, type MessageKey } from '../i18n';
 import { useLocale } from '../i18n/use-locale';
-import { isCatalogId, type Catalog } from './format';
+import { isCatalogId, isPlatformCatalog, type Catalog } from './format';
 import type { CatalogInstalls } from './install/use-installs';
 import { InstallAction } from './install/action';
 import './catalog.css';
@@ -75,7 +75,7 @@ function CatalogCard({ app, focused = false, reason, installs }: { app: HubApp; 
 function disabledReason(app: HubApp, state: Props['state'], stale: boolean, catalog?: Catalog, installs?: CatalogInstalls): MessageKey | undefined {
   if (app.installed || app.installationState === 'installed') return 'install.alreadyInstalled';
   if (stale || state !== 'ready') return 'install.offline';
-  if (catalog?.schemaVersion !== 4) return 'install.catalogUpdateRequired';
+  if (!catalog || !isPlatformCatalog(catalog)) return 'install.catalogUpdateRequired';
   if (!catalog.apps.find((item) => item.id === app.id)?.updaterPublicKey) return 'install.noKey';
   if (!installs || installs.connection !== 'ready') return 'install.progressUnavailable';
   return undefined;

@@ -162,6 +162,18 @@ it('preserves the catalog and key gates for official entries, including unknown 
   expect(card('Alfa').getByText('Refresh the official catalog before installing.')).toBeTruthy();
 });
 
+it('opens the same catalog and key gates for a v5 projection as for v4', async () => {
+  const v5: Catalog = {
+    schemaVersion: 5,
+    apps: catalog.apps.map((item) => (item.id === 'beta' ? { ...item, updaterPublicKey: undefined } : item)),
+  };
+  await show([alfa, beta], { status: 'ready', catalog: v5 });
+  expect(screen.queryByText('Actualiza el catálogo oficial antes de instalar.')).toBeNull();
+  expect((card('Alfa').getByRole('button', { name: 'Instalar Alfa' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((card('Beta').getByRole('button', { name: 'Instalar Beta' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(card('Beta').getByText('Falta la clave de verificación de esta app.')).toBeTruthy();
+});
+
 it.each([
   ['es', 'Instalar Alfa', 'No se puede comprobar si ya está instalada'],
   ['en', 'Install Alfa', 'Cannot check whether it is already installed.'],

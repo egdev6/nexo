@@ -82,16 +82,19 @@ pub(crate) fn show_connected_app(
     }
 }
 
+/// Project the cached wire document for one platform. The cache holds the last valid load,
+/// which is a v5 document (with widget actions) or the v4 fallback; no platform hides every app.
+#[cfg(any(windows, test))]
+fn project_cached_catalog(text: &str, platform: Option<&str>) -> Result<Catalog, String> {
+    let document = nexo_catalog::parse_catalog_document(text).map_err(|error| error.to_string())?;
+    Ok(document.project(platform.unwrap_or("")))
+}
+
 #[cfg(windows)]
 fn official_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
     let text = crate::catalog_cache::read_catalog_v4_cache(app)?
         .ok_or_else(|| "nexo.appNoCatalog".to_string())?;
-    let document = nexo_catalog::parse_catalog_v4(&text).map_err(|error| error.to_string())?;
-    let platform = crate::platform::platform_key();
-    Ok(nexo_catalog::project_catalog_v4(
-        &document,
-        platform.as_deref().unwrap_or(""),
-    ))
+    project_cached_catalog(&text, crate::platform::platform_key().as_deref())
 }
 
 #[cfg(windows)]
@@ -1165,6 +1168,63 @@ mod tests {
         assert_eq!(registry.scans.get(), 0);
         assert!(launcher.resolved.borrow().is_empty());
         assert!(launcher.launched.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_cached_catalog_projects_v5_actions_and_v4_without_them() {
+        let v4 = include_str!("../../../../crates/nexo-catalog/fixtures/v4.json");
+        let v5 = include_str!("../../../../crates/nexo-catalog/fixtures/v5.json");
+        let windows = project_cached_catalog(v5, Some("windows-x86_64")).unwrap();
+        assert_eq!(windows.schema_version, 5);
+        let example = windows
+            .apps
+            .iter()
+            .find(|app| app.id == "example-app")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&example.actions).unwrap(),
+            json!([
+                {"id": "new-capture", "label": "New capture", "icon": "camera", "group": "Capture"},
+                {"id": "pause", "label": "Pause"}
+            ])
+        );
+        assert!(
+            windows
+                .apps
+                .iter()
+                .find(|app| app.id == "windows-only")
+                .unwrap()
+                .actions
+                .is_none()
+        );
+        // Apps without an entry for the platform stay hidden, and so does an unknown platform.
+        let darwin = project_cached_catalog(v5, Some("darwin-aarch64")).unwrap();
+        assert_eq!(darwin.apps.len(), 1);
+        assert!(project_cached_catalog(v5, None).unwrap().apps.is_empty());
+
+        let cached_v4 = project_cached_catalog(v4, Some("windows-x86_64")).unwrap();
+        assert_eq!(cached_v4.schema_version, 4);
+        assert!(cached_v4.apps.iter().all(|app| app.actions.is_none()));
+    }
+
+    #[test]
+    fn the_cached_catalog_is_rejected_unless_it_is_a_valid_v4_or_v5_document() {
+        let mut v4_with_actions: Value = serde_json::from_str(include_str!(
+            "../../../../crates/nexo-catalog/fixtures/v4.json"
+        ))
+        .unwrap();
+        v4_with_actions["apps"][0]["actions"] = json!([]);
+        for text in [
+            "{",
+            r#"{"schemaVersion":3,"apps":[]}"#,
+            r#"{"schemaVersion":6,"apps":[]}"#,
+            &v4_with_actions.to_string(),
+        ] {
+            assert!(
+                project_cached_catalog(text, Some("windows-x86_64")).is_err(),
+                "{text}"
+            );
+        }
     }
 
     #[test]
