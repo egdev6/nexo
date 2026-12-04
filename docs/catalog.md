@@ -145,8 +145,9 @@ allows catalog fetches and images only from `https://egdev6.github.io`, the orig
 HTTPS and validation protect transport and shape, not publisher identity. The catalog has no
 signature, mandatory installer hashes or key rotation/revocation mechanism. The updater key is
 metadata; the installer verifies its detached signature before execution and asks for native user
-confirmation. Third-party sources require a separate security design. Remote strings are displayed
-as text; nothing is installed without confirmation.
+confirmation. Third-party sources require a separate security design; the proposal for private
+sources signed with a key the user pins is in [private-sources.md](private-sources.md). Remote
+strings are displayed as text; nothing is installed without confirmation.
 
 ## Publication and adding an app
 
