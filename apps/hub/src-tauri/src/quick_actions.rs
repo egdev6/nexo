@@ -11,7 +11,8 @@ const INVALID: &str = "nexo.quickActions.invalid";
 const TAKEN: &str = "nexo.quickActions.taken";
 const UNAUTHORIZED: &str = "Ventana no autorizada";
 const MAX_SHORTCUT_CHARS: usize = 64;
-const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
+// Longer than the full reversed exit animation (ring 260 ms after a 140 ms overlap, about 400 ms).
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
