@@ -723,13 +723,119 @@ it.each([
   expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
   expect(commands()).toEqual([['run_quick_action', request]]);
   actionEvent('quick-actions-delivered', { ...request, expectsResult: true });
+  expect(screen.getByRole('progressbar', { name: 'Ejecutando…' })).toBeTruthy();
+  expect(screen.queryByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeNull();
   actionEvent('quick-actions-result', { ...request, requestId: 'earlier-request', ok: false, message: 'Resultado anterior' });
+  expect(screen.getByRole('progressbar', { name: 'Ejecutando…' })).toBeTruthy();
   expect(screen.queryByText('Resultado anterior')).toBeNull();
   actionEvent('quick-actions-result', { ...request, ok, message });
   expect(screen.getByText(title)).toBeTruthy();
   expect(screen.getByText(message)).toBeTruthy();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(commands()).toEqual([['run_quick_action', request]]);
+});
+
+const withResults: RegistryApp = { ...antena, capabilities: ['menu', 'show', 'action_result'] };
+const liveRequest = () => ({ id: 'antena', itemId: 'live', requestId: `${generation}:1` });
+
+it.each([
+  ['es', 'Ejecutando…', 'Acción completada.', 'Acciones de Antena'],
+  ['en', 'Running…', 'Action completed.', 'Antena actions'],
+] as const)('shows %s "running" while an app that reports results works, then its result', async (language, running, done, list) => {
+  apps = [withResults];
+  await widget({ language });
+  press('1');
+  expect(await screen.findByRole('progressbar', { name: running })).toBeTruthy();
+  expect(screen.getByText(running)).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  // The list is locked while the app works, and the widget stays open.
+  expect(
+    within(screen.getByRole('menu', { name: list }))
+      .getByRole('menuitem', { name: 'Iniciar directo' })
+      .hasAttribute('disabled'),
+  ).toBe(true);
+  actionEvent('quick-actions-result', { ...liveRequest(), ok: true, message: 'Directo iniciado' });
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByText(done)).toBeTruthy();
+  expect(screen.getByText('Directo iniciado')).toBeTruthy();
+  expect(commands()).toEqual([activation(withResults, 'live')]);
+});
+
+it('waits 30 seconds for a result, then closes without reporting an error', async () => {
+  apps = [withResults];
+  await widget();
+  vi.useFakeTimers();
+  press('1');
+  await act(async () => {});
+  expect(screen.getByRole('progressbar', { name: 'Ejecutando…' })).toBeTruthy();
+  // The former 10 s window is no longer the limit.
+  act(() => vi.advanceTimersByTime(10_000));
+  expect(screen.getByRole('progressbar', { name: 'Ejecutando…' })).toBeTruthy();
+  act(() => vi.advanceTimersByTime(19_999));
+  expect(screen.getByRole('progressbar', { name: 'Ejecutando…' })).toBeTruthy();
+  expect(commands()).toEqual([activation(withResults, 'live')]);
+  act(() => vi.advanceTimersByTime(1));
+  // The action was delivered, so a missing result is not an error: the widget just leaves.
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('No se recibió el resultado de la acción.')).toBeNull();
+  expect(commands()).toEqual([activation(withResults, 'live'), closeRequest(), hide()]);
+  expect(screen.queryByRole('menu', { name: 'Acciones rápidas de Nexo' })).toBeNull();
+});
+
+it('keeps a result that arrives just inside the window and never closes afterwards', async () => {
+  apps = [withResults];
+  await widget();
+  vi.useFakeTimers();
+  press('1');
+  await act(async () => {});
+  act(() => vi.advanceTimersByTime(29_999));
+  actionEvent('quick-actions-result', { ...liveRequest(), ok: false, message: 'Nada que pausar' });
+  expect(screen.getByText('No se pudo completar la acción.')).toBeTruthy();
+  expect(screen.getByText('Nada que pausar')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(screen.getByText('Nada que pausar')).toBeTruthy();
+  expect(commands()).toEqual([activation(withResults, 'live')]);
+});
+
+it('does not close a running action twice or on a result that belongs to an earlier opening', async () => {
+  apps = [withResults];
+  await widget();
+  vi.useFakeTimers();
+  press('1');
+  await act(async () => {});
+  const previous = generation;
+  await act(async () => {
+    await opened();
+  });
+  act(() => vi.advanceTimersByTime(60_000));
+  // The earlier opening's timer was cleared with it: no close request for the new one.
+  expect(commands().filter(([command]) => command === 'request_close_quick_actions')).toEqual([]);
+  actionEvent('quick-actions-result', { id: 'antena', itemId: 'live', requestId: `${previous}:1`, ok: true });
+  expect(screen.queryByText('Acción completada.')).toBeNull();
+  expect(screen.getByRole('menu', { name: 'Acciones de Antena' })).toBeTruthy();
+});
+
+it('closes right after delivery without a running state for an app that does not report results', async () => {
+  await widget();
+  press('1');
+  await expectHiddenAfter(activation(antena, 'live'));
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});
+
+it('still gives up on an action that is never delivered after 10 seconds, whatever the result window', async () => {
+  apps = [withResults];
+  await widget();
+  const base = native.invoke.getMockImplementation() as (command: string, args?: unknown) => Promise<unknown>;
+  native.invoke.mockImplementation(async (command: string, args?: unknown) => (command === 'run_quick_action' ? null : base(command, args)));
+  vi.useFakeTimers();
+  press('1');
+  await act(async () => {});
+  act(() => vi.advanceTimersByTime(9_999));
+  expect(screen.queryByRole('alert')).toBeNull();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.getByRole('alert').textContent).toBe('No se pudo enviar la acción. Puede que la app haya cambiado su menú.');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(commands()).toEqual([activation(withResults, 'live')]);
 });
 
 it('closes a legacy queued action after delivery, not merely after registration', async () => {

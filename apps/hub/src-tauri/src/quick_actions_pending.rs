@@ -5,7 +5,10 @@ use std::{
 use tokio::time::Instant;
 
 pub(crate) const DEFER_WINDOW: Duration = Duration::from_secs(20);
-const RESULT_WINDOW: Duration = Duration::from_secs(10);
+/// How long after an action is written an app may still answer it. A cold start can take
+/// several seconds before the app handles its first action. The widget waits the same time
+/// (`resultTimeout` in `use-quick-actions.ts`) and closes quietly if no result arrives.
+const RESULT_WINDOW: Duration = Duration::from_secs(30);
 const MAX_UNANSWERED: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -144,5 +147,63 @@ impl ResultWindow {
             .position(|sent| sent.item_id == item_id)?;
         let sent = self.awaiting.remove(index)?;
         (now < sent.deadline).then_some(sent.request_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn a_reply_is_accepted_until_the_thirty_second_deadline_and_dropped_from_it() {
+        let start = Instant::now();
+        let mut window = ResultWindow::default();
+        for (reply_at, expected) in [
+            (ms(1), Some(Some("1:1".to_owned()))),
+            (ms(10_001), Some(Some("1:1".to_owned()))),
+            (ms(29_999), Some(Some("1:1".to_owned()))),
+            (ms(30_000), None),
+            (ms(45_000), None),
+        ] {
+            window.sent("play".into(), Some("1:1".into()), start);
+            assert_eq!(
+                window.accept("play", start + reply_at),
+                expected,
+                "{reply_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_late_reply_consumes_its_own_slot_before_a_newer_attempt() {
+        let start = Instant::now();
+        let mut window = ResultWindow::default();
+        window.sent("play".into(), Some("1:1".into()), start);
+        window.sent("play".into(), Some("1:2".into()), start + ms(31_000));
+        // The first reply is late and answers the first attempt; it cannot answer the second.
+        assert_eq!(window.accept("play", start + ms(32_000)), None);
+        assert_eq!(
+            window.accept("play", start + ms(33_000)),
+            Some(Some("1:2".to_owned()))
+        );
+        assert_eq!(window.accept("play", start + ms(34_000)), None);
+    }
+
+    #[test]
+    fn deadlines_are_per_item_and_a_missing_slot_is_never_accepted() {
+        let start = Instant::now();
+        let mut window = ResultWindow::default();
+        window.sent("play".into(), None, start);
+        window.sent("stop".into(), Some("1:9".into()), start + ms(20_000));
+        assert_eq!(window.accept("pause", start + ms(1)), None);
+        assert_eq!(window.accept("play", start + ms(29_999)), Some(None));
+        assert_eq!(
+            window.accept("stop", start + ms(49_999)),
+            Some(Some("1:9".to_owned()))
+        );
     }
 }

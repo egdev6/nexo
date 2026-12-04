@@ -162,7 +162,7 @@ function groupActions(items: WidgetApp['actions']) {
 
 function ActionFeedback({ language, action }: { language: Language; action: ActionState | null }) {
   if (action?.phase === 'confirming') {
-    const label = t(language, 'quickActions.resultPending');
+    const label = t(language, 'quickActions.running');
     return (
       <Cluster gap={2} alignItems="center">
         <div role="progressbar" aria-label={label}>
@@ -174,7 +174,6 @@ function ActionFeedback({ language, action }: { language: Language; action: Acti
       </Cluster>
     );
   }
-  if (action?.phase === 'resultTimeout') return <Notice tone="warning" size="sm" summary={t(language, 'quickActions.resultTimeout')} />;
   if (action?.phase === 'result') {
     return (
       <Notice tone={action.ok ? 'success' : 'danger'} size="sm" summary={t(language, action.ok ? 'quickActions.resultOk' : 'quickActions.resultError')}>

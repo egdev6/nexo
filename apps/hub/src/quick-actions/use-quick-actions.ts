@@ -33,7 +33,7 @@ interface ActionRequest {
 type ResultEvent = Omit<ActionRequest, 'requestId'> & { requestId?: string; ok: boolean; message?: string };
 export type ActionState = ActionRequest &
   (
-    | { phase: 'opening' | 'connectFailed' | 'launchFailed' | 'resultTimeout' }
+    | { phase: 'opening' | 'connectFailed' | 'launchFailed' }
     | { phase: 'sending' | 'confirming'; timer: number }
     | { phase: 'result'; ok: boolean; message?: string }
   );
@@ -74,7 +74,10 @@ const initial: WidgetState = {
 };
 const turn = 2 * Math.PI;
 const connectionTimeout = 20_000;
-const resultTimeout = 10_000;
+/** How long the hub waits for the app to write a delivered action to its connection. */
+const deliveryTimeout = 10_000;
+/** Matches the hub's result window (`RESULT_WINDOW` in `quick_actions_pending.rs`): a cold start can take this long. */
+const resultTimeout = 30_000;
 
 export const actionElementId = (index: number) => `quick-actions-item-${index}`;
 export const angleOf = (index: number, count: number) => -Math.PI / 2 + (index * turn) / count;
@@ -235,7 +238,7 @@ export function useQuickActions() {
         }
       };
       const attempt: ActionState = connection
-        ? { ...request, phase: 'sending', timer: window.setTimeout(fail, resultTimeout) }
+        ? { ...request, phase: 'sending', timer: window.setTimeout(fail, deliveryTimeout) }
         : { ...request, phase: 'opening' };
       commit({ ...state, action: attempt, phase: 'ready', highlight: null });
       void invoke<boolean | null>('run_quick_action', {
@@ -415,8 +418,8 @@ export function useQuickActions() {
           return;
         }
         const timer = window.setTimeout(() => {
-          const latest = current.current;
-          if (matchesRequest(latest, payload)) commit({ ...latest, action: { ...payload, phase: 'resultTimeout' } });
+          // The action was delivered, so no result is not an error: leave as for an app without results.
+          if (matchesRequest(current.current, payload)) dismiss();
         }, resultTimeout);
         commit({ ...state, action: { ...payload, phase: 'confirming', timer } });
       }),

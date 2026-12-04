@@ -66,6 +66,20 @@ async fn result(client: &mut Client, item_id: &str) {
         .await;
 }
 
+/// Advance paused time while every client keeps answering heartbeats, so the 15 s heartbeat
+/// timeout cannot change the snapshot and only the result window separates reply from action.
+async fn elapse(total: Duration, clients: &mut [&mut Client]) {
+    let mut remaining = total;
+    while !remaining.is_zero() {
+        let step = remaining.min(Duration::from_secs(10));
+        tokio::time::advance(step).await;
+        remaining -= step;
+        for client in clients.iter_mut() {
+            sync(client).await;
+        }
+    }
+}
+
 fn no_event(events: &mut broadcast::Receiver<ActionEvent>) {
     assert_eq!(
         events.try_recv(),
@@ -146,7 +160,11 @@ async fn quick_action_results_ignore_wrong_item_other_session_legacy_and_late_re
         sync(client).await;
         no_event(&mut events);
     }
-    tokio::time::advance(Duration::from_secs(10)).await;
+    elapse(
+        Duration::from_secs(30),
+        &mut [&mut alpha, &mut beta, &mut legacy],
+    )
+    .await;
     result(&mut alpha, "play").await;
     sync(&mut alpha).await;
     no_event(&mut events);
@@ -159,6 +177,51 @@ async fn quick_action_results_ignore_wrong_item_other_session_legacy_and_late_re
     result(&mut reconnected, "play").await;
     sync(&mut reconnected).await;
     no_event(&mut events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_action_results_arrive_until_the_thirty_second_deadline() {
+    let hub = Hub::new();
+    let mut events = hub.subscribe_action_events();
+    let mut client = connected(&hub, "alpha", true).await;
+    menu(&mut client, &[("play", true)]).await;
+    sync(&mut client).await;
+    let view = hub.snapshot().apps[0].clone();
+    let expected = |request_id: Option<&str>| {
+        Ok(ActionEvent::Result(ActionResult {
+            id: "alpha".into(),
+            item_id: "play".into(),
+            request_id: request_id.map(str::to_owned),
+            ok: false,
+            message: Some("Nothing is playing".into()),
+        }))
+    };
+    // A cold start can take longer than the former 10 s window, but not the full 30 s.
+    for (attempt, wait) in [Duration::from_millis(10_001), Duration::from_millis(29_999)]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(hub.action("alpha", view.generation, view.menu_revision, "play"));
+        assert_eq!(client.receive().await, action("play"));
+        tokio::time::advance(wait).await;
+        result(&mut client, "play").await;
+        sync(&mut client).await;
+        assert_eq!(events.try_recv(), expected(None), "attempt {attempt}");
+        no_event(&mut events);
+    }
+    // Exactly at the deadline the reply is late and is dropped without an event.
+    assert!(hub.action("alpha", view.generation, view.menu_revision, "play"));
+    assert_eq!(client.receive().await, action("play"));
+    tokio::time::advance(Duration::from_secs(30)).await;
+    result(&mut client, "play").await;
+    sync(&mut client).await;
+    no_event(&mut events);
+    // The late reply consumed its own slot, so it cannot answer the next attempt.
+    assert!(hub.action("alpha", view.generation, view.menu_revision, "play"));
+    assert_eq!(client.receive().await, action("play"));
+    result(&mut client, "play").await;
+    sync(&mut client).await;
+    assert_eq!(events.try_recv(), expected(None));
 }
 
 #[tokio::test]

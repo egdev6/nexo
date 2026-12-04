@@ -153,7 +153,9 @@ in `registered`.
 `item_id` echoes the action's id, `ok` indicates success, and `message` is optional plain text
 truncated to **200 Unicode scalar values** when encoded or decoded. The hub matches results on the
 same connection and item ID (in send order for repeated actions with that ID). It ignores results
-for items it did not send or that arrive at or after its **10 s** result deadline.
+for items it did not send or that arrive at or after its **30 s** result deadline, counted from the
+moment the hub writes the `action`. The window is long enough for an app that was just launched to
+finish starting before it handles its first action.
 
 **`heartbeat`** — liveness ping (§6).
 
