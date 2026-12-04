@@ -106,7 +106,7 @@ it('places Widget after Appearance and moves the shortcut and mode out of Genera
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Apariencia', 'Widget', 'Apps locales', 'Acerca de']);
   const general = within(screen.getByRole('tabpanel', { name: 'General' }));
   expect(general.getAllByRole('region')).toEqual([general.getByRole('region', { name: 'General' })]);
-  expect(general.queryByRole('button', { name: 'Grabar atajo' })).toBeNull();
+  expect(general.queryByRole('button', { name: 'Atajo' })).toBeNull();
   expect(general.queryByRole('radiogroup', { name: 'Modo' })).toBeNull();
 
   tab('Widget');
@@ -114,7 +114,12 @@ it('places Widget after Appearance and moves the shortcut and mode out of Genera
   expect(widget.getByText('Ninguna app está activada por defecto. Añade las que quieras ver en el widget.')).toBeTruthy();
   expect(widget.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Atajo y modo', 'Escala', 'Apps del widget']);
   const binding = within(widget.getByRole('region', { name: 'Atajo y modo' }));
-  expect(binding.getByRole('button', { name: 'Grabar atajo' })).toBeTruthy();
+  const record = binding.getByRole('button', {
+    name: 'Atajo',
+    description: /Usa al menos un modificador.*Abre las acciones de tus apps junto al cursor/,
+  });
+  expect(binding.getByLabelText('Atajo')).toBe(record);
+  expect(record.getAttribute('title')).toBe('Grabar atajo');
   expect(binding.getByRole('radiogroup', { name: 'Modo' })).toBeTruthy();
 });
 
@@ -124,47 +129,53 @@ it.each([
   [{ key: 'F2', code: 'F2', altKey: true }, 'Alt+F2'],
   [{ key: 'k', code: 'KeyK', metaKey: true }, 'Super+K'],
   [{ key: '+', code: 'Equal', shiftKey: true, ctrlKey: true }, 'Ctrl+Shift+Equal'],
+  [{ key: '1', code: 'Numpad1', altKey: true }, 'Alt+Numpad1'],
 ] as const)('records %j as the Tauri accelerator %s and shows one key per keycap', (event, shortcut) => {
   const { onChange } = setup();
   tab('Widget');
   const panel = screen.getByRole('tabpanel', { name: 'Widget' });
   const group = within(panel).getByRole('region', { name: 'Atajo y modo' });
+  const record = within(group).getByRole('button', { name: 'Atajo' });
   expect(within(group).getByText('Sin atajo')).toBeTruthy();
-  fireEvent.click(within(group).getByRole('button', { name: 'Grabar atajo' }));
+  fireEvent.click(record);
   expect(within(group).getByText('Pulsa la combinación…')).toBeTruthy();
-  expect(fireEvent.keyDown(within(group).getByRole('button', { name: 'Cancelar' }), event)).toBe(false);
+  expect(fireEvent.keyDown(record, event)).toBe(false);
   expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...initial, quickActionsShortcut: shortcut });
   expect(Array.from(group.querySelectorAll('kbd'), (key) => key.textContent)).toEqual(shortcut.split('+'));
   expect(within(group).queryByText('Pulsa la combinación…')).toBeNull();
+  expect(within(within(group).getByRole('status')).getByText('Atajo capturado.')).toBeTruthy();
   expect(within(group).queryByText('Sin atajo')).toBeNull();
 
   fireEvent.click(within(group).getByRole('button', { name: 'Quitar' }));
   expect(onChange.mock.calls).toEqual([[{ ...initial, quickActionsShortcut: shortcut }], [initial]]);
   expect(within(group).getByText('Sin atajo')).toBeTruthy();
+  expect(within(group).queryByRole('button', { name: 'Quitar' })).toBeNull();
   expect(group.querySelectorAll('kbd')).toHaveLength(0);
 });
 
-it('ignores modifier-only and unmodified input, and cancels recording without changing the shortcut', () => {
+it('gives inline feedback for unusable input and cancels on Escape or blur without changing the shortcut', () => {
   const { onChange } = setup();
   tab('Widget');
   const group = within(screen.getByRole('region', { name: 'Atajo y modo' }));
-  fireEvent.click(group.getByRole('button', { name: 'Grabar atajo' }));
-  const cancel = group.getByRole('button', { name: 'Cancelar' });
+  const record = group.getByRole('button', { name: 'Atajo' });
+  fireEvent.click(record);
   for (const event of [
     { key: 'Control', code: 'ControlLeft', ctrlKey: true },
     { key: 'k', code: 'KeyK' },
   ]) {
-    fireEvent.keyDown(cancel, event);
+    fireEvent.keyDown(record, event);
     expect(group.getByText('Pulsa la combinación…')).toBeTruthy();
+    expect(group.getByText('Ese atajo no es válido. Usa un modificador y una tecla.')).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
   }
-  expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false);
+  expect(fireEvent.keyDown(record, { key: 'Escape' })).toBe(false);
   expect(group.queryByText('Pulsa la combinación…')).toBeNull();
-  const record = group.getByRole('button', { name: 'Grabar atajo' });
+  expect(group.getByText('Grabación cancelada.')).toBeTruthy();
   fireEvent.keyDown(record, { key: 'F2', code: 'F2', altKey: true });
   fireEvent.click(record);
-  fireEvent.click(group.getByRole('button', { name: 'Cancelar' }));
+  fireEvent.blur(record);
   expect(group.queryByText('Pulsa la combinación…')).toBeNull();
+  expect(group.getByText('Grabación cancelada.')).toBeTruthy();
   expect(group.getByText('Sin atajo')).toBeTruthy();
   expect(onChange).not.toHaveBeenCalled();
 });
