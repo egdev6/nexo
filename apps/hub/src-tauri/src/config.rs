@@ -39,6 +39,30 @@ pub struct LocalApp {
     pub executable: String,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "local_protocol_id_from_config",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub protocol_id: Option<String>,
+}
+
+pub(crate) fn valid_local_protocol_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn local_protocol_id_from_config<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    // A bad optional association must not hide an otherwise valid executable.
+    Ok(Value::deserialize(deserializer)?
+        .as_str()
+        .filter(|id| valid_local_protocol_id(id))
+        .map(str::to_owned))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

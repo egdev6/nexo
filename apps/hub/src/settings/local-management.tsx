@@ -5,6 +5,7 @@ import {
   AlertDialogContent,
   AlertDialogTrigger,
   Button,
+  Field,
   Heading,
   Input,
   Notice,
@@ -27,6 +28,7 @@ const errors: Readonly<Record<string, MessageKey>> = {
   'nexo.local.refused': 'localApps.errorRefused',
   'nexo.local.notFound': 'localApps.errorNotFound',
   'nexo.local.invalidName': 'localApps.errorInvalidName',
+  'nexo.local.invalidProtocolId': 'localApps.errorInvalidProtocolId',
   'nexo.local.dialogFailed': 'localApps.errorDialog',
   'nexo.local.spawnFailed': 'localApps.errorSpawn',
   'nexo.local.invalidIcon': 'localApps.errorIcon',
@@ -55,7 +57,7 @@ export function LocalManagement({ accent = DEFAULT_ACCENT }: { accent?: string }
   const [error, setError] = useState<MessageKey | null>(null);
   const [listError, setListError] = useState<MessageKey | null>(null);
   const [duplicate, setDuplicate] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; name: string; protocolId: string } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [iconRevisions, setIconRevisions] = useState<Map<string, number>>(() => new Map());
   const themeRef = useCallback(
@@ -158,7 +160,7 @@ export function LocalManagement({ accent = DEFAULT_ACCENT }: { accent?: string }
                           disabled={disabled}
                           aria-label={t(locale, 'settingsLocal.renameFor', params)}
                           onClick={() => {
-                            setEditing({ id: appId, name: row.name });
+                            setEditing({ id: appId, name: row.name, protocolId: row.protocolId ?? '' });
                             setConfirmation(null);
                           }}
                         >
@@ -243,7 +245,7 @@ export function LocalManagement({ accent = DEFAULT_ACCENT }: { accent?: string }
                         onSubmit={(event) => {
                           event.preventDefault();
                           void run(async () => {
-                            const result = await updateLocalApp(appId, editing.name);
+                            const result = await updateLocalApp(appId, editing.name, editing.protocolId || undefined);
                             setEditing(null);
                             return selected(result);
                           });
@@ -263,8 +265,24 @@ export function LocalManagement({ accent = DEFAULT_ACCENT }: { accent?: string }
                           aria-label={t(locale, 'settingsLocal.nameFor', params)}
                           value={editing.name}
                           disabled={disabled}
-                          onChange={(event) => setEditing({ id: appId, name: event.currentTarget.value })}
+                          onChange={(event) => setEditing({ ...editing, name: event.currentTarget.value })}
                         />
+                        <div className="settings__inline-input">
+                          <Field label={t(locale, 'settingsLocal.protocolId')} hint={t(locale, 'settingsLocal.protocolIdHint')}>
+                            <Input
+                              size="sm"
+                              value={editing.protocolId}
+                              disabled={disabled}
+                              autoCapitalize="none"
+                              spellCheck={false}
+                              aria-invalid={error === 'localApps.errorInvalidProtocolId' || undefined}
+                              onChange={(event) => {
+                                setEditing({ ...editing, protocolId: event.currentTarget.value });
+                                if (error === 'localApps.errorInvalidProtocolId') setError(null);
+                              }}
+                            />
+                          </Field>
+                        </div>
                         <Button variant="neutral" size="sm" type="submit" disabled={disabled} aria-label={t(locale, 'settingsLocal.saveNameFor', params)}>
                           {t(locale, 'settingsLocal.save')}
                         </Button>

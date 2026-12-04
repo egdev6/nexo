@@ -1,5 +1,6 @@
 use super::*;
 use crate::local_apps::{FileKind, FsError};
+use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -156,12 +157,26 @@ fn picker_issues_an_opaque_token_without_persisting_and_create_redeems_it_once()
     assert_ne!(selected.token, selected.path);
     assert_eq!(f.raw(), original);
     assert_eq!(
-        pending.create(&f.store, &fs, &selected.token, "  ", None, now),
+        pending.create(
+            &f.store,
+            &fs,
+            &selected.token,
+            AppDetails::named("  "),
+            None,
+            now
+        ),
         Err("nexo.local.invalidName".into())
     );
     assert_eq!(f.raw(), original);
     let saved = pending
-        .create(&f.store, &fs, &selected.token, " Custom ", None, now)
+        .create(
+            &f.store,
+            &fs,
+            &selected.token,
+            AppDetails::named(" Custom "),
+            None,
+            now,
+        )
         .unwrap();
     assert_eq!(saved.app.name, "Custom");
     assert_eq!(saved.app.executable, selected.path);
@@ -170,11 +185,86 @@ fn picker_issues_an_opaque_token_without_persisting_and_create_redeems_it_once()
     let after = f.raw();
     for invalid in [&selected.token, &selected.path, &"unknown".to_owned()] {
         assert_eq!(
-            pending.create(&f.store, &fs, invalid, "Other", None, now),
+            pending.create(
+                &f.store,
+                &fs,
+                invalid,
+                AppDetails::named("Other"),
+                None,
+                now
+            ),
             Err("nexo.local.refused".into())
         );
         assert_eq!(f.raw(), after);
     }
+}
+
+#[test]
+fn create_validates_protocol_id_before_consuming_tokens_or_copying_icons() {
+    let f = Fixture::new();
+    let original = f.raw();
+    let loaded = f.store.local_settings().unwrap();
+    let fs = FakeFs::default();
+    *fs.bytes.borrow_mut() = PNG.to_vec();
+    let now = Instant::now();
+    let mut pending = PendingSelections::default();
+    let selected = exe(&mut pending, &fs, now);
+    let image = icon(&mut pending, &fs, now);
+    let generation = pending.generation();
+    let too_long = "a".repeat(129);
+    for id in ["", "UPPER", "a_b", "has space", "é", &too_long] {
+        assert_eq!(
+            pending.create(
+                &f.store,
+                &fs,
+                &selected.token,
+                AppDetails {
+                    name: "Paint",
+                    protocol_id: Some(id)
+                },
+                Some(&image.token),
+                now,
+            ),
+            Err("nexo.local.invalidProtocolId".into()),
+            "{id:?}"
+        );
+        assert_eq!(pending.generation(), generation);
+        assert!(fs.copies.borrow().is_empty());
+        assert_eq!(f.store.local_settings().unwrap(), loaded);
+        assert_eq!(f.raw(), original);
+    }
+
+    let id = format!("paint-9{}", "a".repeat(121));
+    assert_eq!(id.len(), 128);
+    let saved = pending
+        .create(
+            &f.store,
+            &fs,
+            &selected.token,
+            AppDetails {
+                name: "Paint",
+                protocol_id: Some(&id),
+            },
+            Some(&image.token),
+            now,
+        )
+        .unwrap();
+    let expected = json!({
+        "id": saved.app.id, "name": "Paint", "executable": selected.path,
+        "protocolId": id, "icon": "icon-1.png"
+    });
+    assert_eq!(
+        serde_json::to_value(saved).unwrap(),
+        json!({"app": expected, "duplicate": false})
+    );
+    assert_eq!(
+        serde_json::to_value(f.store.local_settings().unwrap().local_apps).unwrap(),
+        json!([expected])
+    );
+    assert_eq!(
+        *fs.copies.borrow(),
+        HashMap::from([("icon-1.png".into(), PNG.to_vec())])
+    );
 }
 
 #[test]
@@ -190,7 +280,7 @@ fn expiry_cancel_and_inflight_generation_reject_stale_tokens_without_writes() {
             &f.store,
             &fs,
             &selected.token,
-            "Paint",
+            AppDetails::named("Paint"),
             None,
             now + Duration::from_secs(600)
         ),
@@ -201,7 +291,14 @@ fn expiry_cancel_and_inflight_generation_reject_stale_tokens_without_writes() {
     let generation = pending.generation();
     pending.cancel();
     assert_eq!(
-        pending.create(&f.store, &fs, &selected.token, "Paint", None, now),
+        pending.create(
+            &f.store,
+            &fs,
+            &selected.token,
+            AppDetails::named("Paint"),
+            None,
+            now
+        ),
         Err("nexo.local.refused".into())
     );
     assert!(
@@ -247,7 +344,14 @@ fn executable_selection_and_redemption_revalidate_missing_non_executable_and_ref
     let selected = exe(&mut pending, &fs, now);
     fs.missing.set(true);
     assert_eq!(
-        pending.create(&f.store, &fs, &selected.token, "Paint", None, now),
+        pending.create(
+            &f.store,
+            &fs,
+            &selected.token,
+            AppDetails::named("Paint"),
+            None,
+            now
+        ),
         Err("nexo.local.missing".into())
     );
     assert_eq!(f.raw(), original);
@@ -273,7 +377,7 @@ fn icons_are_validated_at_pick_copied_only_on_create_and_tokens_cannot_be_swappe
             &f.store,
             &fs,
             &image.token,
-            "Paint",
+            AppDetails::named("Paint"),
             Some(&selected.token),
             now
         ),
@@ -284,7 +388,7 @@ fn icons_are_validated_at_pick_copied_only_on_create_and_tokens_cannot_be_swappe
             &f.store,
             &fs,
             &selected.token,
-            "Paint",
+            AppDetails::named("Paint"),
             Some("C:\\Images\\icon.png"),
             now
         ),
@@ -297,7 +401,7 @@ fn icons_are_validated_at_pick_copied_only_on_create_and_tokens_cannot_be_swappe
             &f.store,
             &fs,
             &selected.token,
-            "Paint",
+            AppDetails::named("Paint"),
             Some(&image.token),
             now,
         )
@@ -311,7 +415,7 @@ fn icons_are_validated_at_pick_copied_only_on_create_and_tokens_cannot_be_swappe
             &f.store,
             &fs,
             &another.token,
-            "Other",
+            AppDetails::named("Other"),
             Some(&image.token),
             now
         ),
@@ -352,7 +456,7 @@ fn ico_at_the_exact_size_limit_is_selected_and_copied_on_create() {
             &f.store,
             &fs,
             &selected.token,
-            "Paint",
+            AppDetails::named("Paint"),
             Some(&image.token),
             now,
         )
@@ -393,7 +497,7 @@ fn invalid_oversized_or_expired_icons_never_write_anything() {
             &f.store,
             &fs,
             &selected.token,
-            "Paint",
+            AppDetails::named("Paint"),
             Some(&image.token),
             later
         ),

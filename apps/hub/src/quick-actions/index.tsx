@@ -6,6 +6,7 @@ import {
   Heading,
   Icon,
   IconButton,
+  type IconName,
   Kbd,
   Notice,
   Panel,
@@ -24,23 +25,43 @@ import { t } from '../i18n';
 import type { Language } from '../model';
 import { accentVariables } from '../settings/palette';
 import { useCoreBackdrop } from './use-core-backdrop';
-import { angleOf, canShow, type LaunchPhase, useQuickActions, type WidgetApp } from './use-quick-actions';
+import {
+  actionBusy,
+  actionElementId,
+  type ActionState,
+  angleOf,
+  canRun,
+  canShow,
+  type LaunchPhase,
+  useQuickActions,
+  type WidgetApp,
+} from './use-quick-actions';
 import './quick-actions.css';
 
 const listId = 'quick-actions-items';
 const tileId = (index: number) => `quick-actions-app-${index}`;
-const itemId = (index: number) => `quick-actions-item-${index}`;
+const menuIcons = new Map<string, IconName>([
+  ['play', 'play'],
+  ['pause', 'pause'],
+  ['note', 'pencil'],
+  ['idea', 'lightbulb'],
+  ['open', 'external-link'],
+  ['settings', 'settings'],
+  ['upload', 'upload'],
+  ['download', 'download'],
+]);
 const angleStyle = (angle: number) => ({ '--qa-angle': `${angle}rad` }) as CSSProperties;
 const monogram = (app: WidgetApp) => app.name.trim().charAt(0).toUpperCase();
 
 function status(language: Language, app: WidgetApp, launchPhase?: LaunchPhase) {
-  if (app.connection) return t(language, app.connection.responsive ? 'quickActions.statusConnected' : 'quickActions.statusUnresponsive');
   if (launchPhase === 'opening') return t(language, 'quickActions.opening', { app: app.name });
+  if (app.connection) return t(language, app.connection.responsive ? 'quickActions.statusConnected' : 'quickActions.statusUnresponsive');
   return t(language, 'quickActions.statusClosed');
 }
 
 function AppStatus({ app, launchPhase }: { app: WidgetApp; launchPhase?: LaunchPhase }) {
-  if (!app.connection) return <StatusDot state={launchPhase === 'opening' ? 'warning' : 'stopped'} />;
+  if (launchPhase === 'opening') return <StatusDot state="warning" />;
+  if (!app.connection) return <StatusDot state="stopped" />;
   return <StatusDot state={app.connection.responsive ? 'running' : 'warning'} />;
 }
 
@@ -128,6 +149,42 @@ function ClosedAppMessage({ language, name, launchPhase }: { language: Language;
   );
 }
 
+function groupActions(items: WidgetApp['actions']) {
+  const groups: { label?: string; start: number; items: WidgetApp['actions'] }[] = [];
+  for (const [index, item] of items.entries()) {
+    const group = groups.at(-1);
+    const label = item.group?.trim() || undefined;
+    if (group && group.label === label) group.items.push(item);
+    else groups.push({ label, start: index, items: [item] });
+  }
+  return groups;
+}
+
+function ActionFeedback({ language, action }: { language: Language; action: ActionState | null }) {
+  if (action?.phase === 'confirming') {
+    const label = t(language, 'quickActions.resultPending');
+    return (
+      <Cluster gap={2} alignItems="center">
+        <div role="progressbar" aria-label={label}>
+          <Spinner />
+        </div>
+        <Text variant="body" foreground="secondary">
+          {label}
+        </Text>
+      </Cluster>
+    );
+  }
+  if (action?.phase === 'resultTimeout') return <Notice tone="warning" size="sm" summary={t(language, 'quickActions.resultTimeout')} />;
+  if (action?.phase === 'result') {
+    return (
+      <Notice tone={action.ok ? 'success' : 'danger'} size="sm" summary={t(language, action.ok ? 'quickActions.resultOk' : 'quickActions.resultError')}>
+        {action.message}
+      </Notice>
+    );
+  }
+  return null;
+}
+
 interface AppActionsProps {
   app: WidgetApp;
   language: Language;
@@ -136,15 +193,18 @@ interface AppActionsProps {
   failed: boolean;
   pending: boolean;
   launchPhase: LaunchPhase | undefined;
+  action: ActionState | null;
   onHover: (app: WidgetApp, index: number, entering: boolean) => void;
   onRun: (app: WidgetApp, index: number) => void;
   onShow: (app: WidgetApp) => void;
   onLaunch: (app: WidgetApp) => void;
+  onRetry: (app: WidgetApp) => void;
 }
 
-function AppActions({ app, language, list, highlighted, failed, pending, launchPhase, onHover, onRun, onShow, onLaunch }: AppActionsProps) {
+function AppActions({ app, language, list, highlighted, failed, pending, launchPhase, action, onHover, onRun, onShow, onLaunch, onRetry }: AppActionsProps) {
   const { name, connection, actions: items } = app;
   const open = t(language, 'quickActions.open', { app: name });
+  const retryAction = action?.phase === 'connectFailed';
   return (
     <Panel tone="inherit">
       <PanelHeader>
@@ -164,10 +224,10 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
         </Cluster>
       </PanelHeader>
       <PanelBody>
-        {failed && connection && <Notice tone="danger" size="sm" summary={t(language, 'quickActions.failed')} />}
-        {!connection ? (
-          <ClosedAppMessage language={language} name={name} launchPhase={launchPhase} />
-        ) : items.length ? (
+        {failed && <Notice tone="danger" size="sm" summary={t(language, 'quickActions.failed')} />}
+        <ActionFeedback language={language} action={action} />
+        {(launchPhase || (!connection && !items.length && !action)) && <ClosedAppMessage language={language} name={name} launchPhase={launchPhase} />}
+        {launchPhase !== 'opening' && items.length > 0 && (
           <div
             className="quick-actions-list"
             id={listId}
@@ -175,50 +235,64 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
             role="menu"
             tabIndex={0}
             aria-label={t(language, 'quickActions.actionsOf', { app: name })}
-            aria-activedescendant={highlighted === undefined ? undefined : itemId(highlighted)}
+            aria-activedescendant={highlighted === undefined ? undefined : actionElementId(highlighted)}
             aria-busy={pending}
           >
-            {items.map((item, index) => {
-              const shortcut = index < 9 ? String(index + 1) : undefined;
-              return (
-                <Button
-                  // biome-ignore lint/suspicious/noArrayIndexKey: An app can report duplicate item IDs within a menu revision.
-                  key={`${item.id}-${index}`}
-                  className="quick-actions-control"
-                  id={itemId(index)}
-                  type="button"
-                  size="sm"
-                  variant={index === highlighted ? 'primary' : 'neutral'}
-                  role="menuitem"
-                  tabIndex={-1}
-                  labelWrap
-                  aria-label={item.label}
-                  aria-current={index === highlighted || undefined}
-                  disabled={!connection.responsive || !item.enabled || pending}
-                  aria-keyshortcuts={shortcut}
-                  onPointerEnter={() => onHover(app, index, true)}
-                  onPointerLeave={() => onHover(app, index, false)}
-                  onClick={() => onRun(app, index)}
-                >
-                  <span className="quick-actions-row">
-                    <span>{item.label}</span>
-                    {shortcut && (
-                      <span aria-hidden="true">
-                        <Kbd>{shortcut}</Kbd>
+            {groupActions(items).map(({ label, items: rows, start }) => (
+              <fieldset className="quick-actions-group" aria-label={label} key={start}>
+                {label && (
+                  <Heading level={3} variant="compact">
+                    {label}
+                  </Heading>
+                )}
+                {rows.map((item, offset) => {
+                  const index = start + offset;
+                  const shortcut = index < 9 ? String(index + 1) : undefined;
+                  const icon = item.icon ? menuIcons.get(item.icon) : undefined;
+                  return (
+                    <Button
+                      key={actionElementId(index)}
+                      className="quick-actions-control"
+                      id={actionElementId(index)}
+                      type="button"
+                      size="sm"
+                      variant={index === highlighted ? 'primary' : 'neutral'}
+                      role="menuitem"
+                      tabIndex={-1}
+                      labelWrap
+                      aria-label={item.label}
+                      aria-current={index === highlighted || undefined}
+                      disabled={!canRun(app) || !item.enabled || pending}
+                      aria-keyshortcuts={shortcut}
+                      onPointerEnter={() => onHover(app, index, true)}
+                      onPointerLeave={() => onHover(app, index, false)}
+                      onClick={() => onRun(app, index)}
+                    >
+                      <span className="quick-actions-row">
+                        <span className="quick-actions-action-label">
+                          {icon && <Icon name={icon} size="sm" />}
+                          <span>{item.label}</span>
+                        </span>
+                        {shortcut && (
+                          <span aria-hidden="true">
+                            <Kbd>{shortcut}</Kbd>
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                </Button>
-              );
-            })}
+                    </Button>
+                  );
+                })}
+              </fieldset>
+            ))}
           </div>
-        ) : (
+        )}
+        {connection && !items.length && !launchPhase && !action && (
           <Text variant="body" foreground="secondary">
             {t(language, 'quickActions.noActions')}
           </Text>
         )}
       </PanelBody>
-      {connection?.capabilities.includes('show') && (
+      {!retryAction && connection?.capabilities.includes('show') && (
         <PanelFooter>
           <Button
             type="button"
@@ -238,9 +312,18 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
           </Button>
         </PanelFooter>
       )}
-      {!connection && launchPhase !== 'opening' && (
+      {(retryAction || (!connection && app.launchable && launchPhase !== 'opening')) && (
         <PanelFooter>
-          <Button type="button" size="sm" variant="primary" labelWrap aria-keyshortcuts="Enter" onKeyDown={letButtonHandleEnter} onClick={() => onLaunch(app)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            labelWrap
+            aria-keyshortcuts="Enter"
+            disabled={!canRun(app) || pending}
+            onKeyDown={letButtonHandleEnter}
+            onClick={() => (retryAction ? onRetry(app) : onLaunch(app))}
+          >
             {launchPhase === 'connectFailed' ? t(language, 'quickActions.retry') : open}
           </Button>
         </PanelFooter>
@@ -250,7 +333,7 @@ function AppActions({ app, language, list, highlighted, failed, pending, launchP
 }
 
 export function QuickActions() {
-  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings, finishMotion } = useQuickActions();
+  const { view, app, stage, wheel, list, aim, selectApp, hover, run, show, launch, retryAction, openSettings, finishMotion } = useQuickActions();
   const { opening, highlight, phase, motion, apps, launches, catalog } = view;
   const core = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -265,7 +348,12 @@ export function QuickActions() {
   const { language, side, accent, scale, opacity, generation } = opening;
   const selected = app ? apps.indexOf(app) : -1;
   const highlighted = highlight?.index;
-  const launchPhase = app && launches.get(app.id)?.phase;
+  const action = view.action?.id === app?.id ? view.action : null;
+  const launchPhaseFor = (id: string) => {
+    const phase = view.action?.id === id ? view.action.phase : undefined;
+    return phase === 'opening' || phase === 'connectFailed' || phase === 'launchFailed' ? phase : launches.get(id)?.phase;
+  };
+  const launchPhase = app && launchPhaseFor(app.id);
   const activeItem = app && highlighted !== undefined ? app.actions[highlighted] : undefined;
   const emptyTitle = t(language, 'quickActions.emptyConfig');
   const settings = t(language, 'quickActions.settings');
@@ -334,11 +422,11 @@ export function QuickActions() {
                 angle={angleOf(index, apps.length)}
                 selected={index === selected}
                 language={language}
-                launchPhase={launches.get(entry.id)?.phase}
+                launchPhase={launchPhaseFor(entry.id)}
                 onClick={() => {
                   selectApp(entry.id);
                   wheel.current?.focus({ preventScroll: true });
-                  if (!entry.connection) launch(entry);
+                  if (!entry.connection && !entry.actions.length) launch(entry);
                 }}
               />
             ))}
@@ -352,13 +440,15 @@ export function QuickActions() {
             language={language}
             list={list}
             highlighted={highlighted}
-            pending={phase === 'pending'}
+            pending={phase === 'pending' || actionBusy(view.action)}
             failed={phase === 'failed'}
             launchPhase={launchPhase}
+            action={action}
             onRun={run}
             onHover={hover}
             onShow={show}
             onLaunch={launch}
+            onRetry={retryAction}
           />
         ) : (
           empty && (

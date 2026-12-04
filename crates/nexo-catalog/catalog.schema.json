@@ -36,6 +36,16 @@
         "publishedAt": { "$ref": "#/$defs/timestamp" }, "kind": { "enum": ["new", "featured", "update"] }
       }
     },
+    "action": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string", "maxLength": 60 },
+        "icon": { "type": "string", "maxLength": 32 },
+        "group": { "type": "string", "maxLength": 40 }
+      }
+    },
     "windowsDetection": {
       "type": "object", "additionalProperties": false,
       "required": ["displayName", "publisher", "executableRelativePath"],
@@ -80,6 +90,7 @@
         "iconUrl": { "$ref": "#/$defs/https" }, "artUrl": { "$ref": "#/$defs/https" },
         "integrationLevel": { "enum": ["full", "update", "launch"] }, "featured": { "type": "boolean" },
         "links": { "$ref": "#/$defs/links" }, "news": { "type": "array", "items": { "$ref": "#/$defs/news" } },
+        "actions": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/action" } },
         "platforms": {
           "type": "object", "minProperties": 1,
           "propertyNames": { "pattern": "^(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)$" },

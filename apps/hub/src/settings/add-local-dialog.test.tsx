@@ -15,7 +15,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke, isTauri: () => t
 const settingsCss = readFileSync('src/settings/settings.css', 'utf8') as string;
 const executable = { token: 'exe-token', path: 'C:\\Apps\\Paint.exe', suggestedName: 'Paint' };
 const icon = { token: 'icon-token', preview: 'data:image/png;base64,aWNvbg==' };
-let apps: { id: string; name: string }[];
+type LocalCommandArgs = { token?: string; id?: string; name?: string; iconToken?: string; protocolId?: string };
+let apps: { id: string; name: string; protocolId?: string }[];
 let failures: Record<string, string>;
 let cancelled: string | null;
 let failedSources: Set<string>;
@@ -36,21 +37,44 @@ beforeEach(() => {
   failures = {};
   cancelled = null;
   bridge.invoke.mockReset();
-  bridge.invoke.mockImplementation(async (command: string, args?: { token?: string; name?: string; iconToken?: string }) => {
+  bridge.invoke.mockImplementation(async (command: string, args?: LocalCommandArgs) => {
     if (failures[command]) throw failures[command];
     if (cancelled === command) {
       cancelled = null;
       return null;
     }
     if (command === 'local_apps_list')
-      return apps.map((app) => ({ id: `manual:${app.id}`, source: 'local', name: app.name, state: 'ready', origin: { kind: 'manual', id: app.id } }));
+      return apps.map((app) => ({
+        id: `manual:${app.id}`,
+        source: 'local',
+        name: app.name,
+        protocolId: app.protocolId,
+        state: 'ready',
+        origin: { kind: 'manual', id: app.id },
+      }));
     if (command === 'local_app_pick_executable') return executable;
     if (command === 'local_app_pick_icon_file') return icon;
     if (command === 'local_app_cancel_selection') return;
     if (command === 'local_app_create') {
-      const app = { id: 'manual-1', name: args!.name!, executable: executable.path, icon: args?.iconToken ? 'icon-1.png' : null };
+      if (args?.name === undefined) throw new Error('nexo.local.invalidName');
+      const app = {
+        id: 'manual-1',
+        name: args.name,
+        executable: executable.path,
+        icon: args?.iconToken ? 'icon-1.png' : null,
+        ...(args?.protocolId === undefined ? {} : { protocolId: args.protocolId }),
+      };
       apps.push(app);
       return { app, duplicate: true };
+    }
+    if (command === 'local_app_update') {
+      const index = apps.findIndex((app) => app.id === args?.id);
+      const previous = apps[index];
+      if (!previous) throw new Error('nexo.local.notFound');
+      const app = { id: previous.id, name: args?.name ?? previous.name, protocolId: args?.protocolId };
+      if (app.protocolId === undefined) delete app.protocolId;
+      apps[index] = app;
+      return { app, duplicate: false };
     }
     if (command === 'local_app_icon') return null;
     throw new Error(`Unexpected command ${command}`);
@@ -330,6 +354,76 @@ it('keeps the selected icon and app unchanged on native picker cancellation or i
   expect(alert.dataset.size).toBe('sm');
   expect(within(dialog).getByRole('img', { name: /vista previa/i }).textContent).toContain('P');
   expect(apps).toEqual([]);
+});
+
+it('adds a protocol ID through the create command and preserves the selection after invalid input', async () => {
+  const { dialog } = await openDialog();
+  await selectExecutable(dialog);
+  const input = within(dialog).getByRole('textbox', { name: 'ID de protocolo (opcional)' }) as HTMLInputElement;
+  const add = within(dialog).getByRole('button', { name: 'Añadir' }) as HTMLButtonElement;
+  expect(input.required).toBe(false);
+  expect(input.value).toBe('');
+
+  failures.local_app_create = 'nexo.local.invalidProtocolId';
+  fireEvent.change(input, { target: { value: 'Paint' } });
+  fireEvent.click(add);
+  expect((await within(dialog).findByRole('alert')).textContent).toBe(
+    'El ID de protocolo debe tener entre 1 y 128 caracteres y solo puede contener letras minúsculas (a–z), números y guiones.',
+  );
+  expect(bridge.invoke).toHaveBeenLastCalledWith('local_app_create', { token: executable.token, name: 'Paint', protocolId: 'Paint' });
+  expect(apps).toEqual([]);
+  expect(add.disabled).toBe(false);
+  expect(input.value).toBe('Paint');
+
+  delete failures.local_app_create;
+  fireEvent.change(input, { target: { value: 'paint-app' } });
+  fireEvent.click(add);
+  await screen.findByText('Paint');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(bridge.invoke).toHaveBeenCalledWith('local_app_create', { token: executable.token, name: 'Paint', protocolId: 'paint-app' });
+  expect(apps).toEqual([{ id: 'manual-1', name: 'Paint', executable: executable.path, icon: null, protocolId: 'paint-app' }]);
+  expect(bridge.invoke.mock.calls.filter(([command]) => command === 'local_app_pick_executable')).toEqual([['local_app_pick_executable']]);
+  expect(bridge.invoke).not.toHaveBeenCalledWith('save_settings', expect.anything());
+});
+
+it('prefills, edits, and clears a stored protocol ID through the update command', async () => {
+  apps = [{ id: 'manual-1', name: 'Paint', protocolId: 'old-id' }];
+  await openSettings('en');
+  const label = 'Protocol ID (optional)';
+  const edit = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename Paint' }));
+    return screen.getByRole('textbox', { name: label }) as HTMLInputElement;
+  };
+
+  let input = await edit();
+  expect(input.value).toBe('old-id');
+  failures.local_app_update = 'nexo.local.invalidProtocolId';
+  fireEvent.change(input, { target: { value: 'bad_id' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save name of Paint' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'The protocol ID must be 1–128 characters and contain only lowercase letters (a–z), digits, or hyphens.',
+  );
+  expect(bridge.invoke).toHaveBeenLastCalledWith('local_app_update', { id: 'manual-1', name: 'Paint', protocolId: 'bad_id' });
+  expect(input.value).toBe('bad_id');
+  expect(apps).toEqual([{ id: 'manual-1', name: 'Paint', protocolId: 'old-id' }]);
+
+  delete failures.local_app_update;
+  fireEvent.change(input, { target: { value: 'new-id' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save name of Paint' }));
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: label })).toBeNull());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(bridge.invoke).toHaveBeenCalledWith('local_app_update', { id: 'manual-1', name: 'Paint', protocolId: 'new-id' });
+  expect(apps).toEqual([{ id: 'manual-1', name: 'Paint', protocolId: 'new-id' }]);
+
+  input = await edit();
+  expect(input.value).toBe('new-id');
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save name of Paint' }));
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: label })).toBeNull());
+  expect(bridge.invoke).toHaveBeenCalledWith('local_app_update', { id: 'manual-1', name: 'Paint' });
+  expect(apps).toEqual([{ id: 'manual-1', name: 'Paint' }]);
+  expect((await edit()).value).toBe('');
+  expect(bridge.invoke).not.toHaveBeenCalledWith('save_settings', expect.anything());
 });
 
 it('shows save failures as compact alerts without creating an app', async () => {

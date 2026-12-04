@@ -83,18 +83,40 @@ enum WidgetPhase {
 struct CloseFlow {
     generation: u64,
     phase: WidgetPhase,
+    #[cfg(any(windows, test))]
+    keep_action_visible: bool,
 }
 
 impl CloseFlow {
     fn opened(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.phase = WidgetPhase::Open;
+        #[cfg(any(windows, test))]
+        {
+            self.keep_action_visible = false;
+        }
         self.generation
     }
 
     #[cfg(any(windows, test))]
     fn allows_clip(&self, generation: u64) -> bool {
         generation == self.generation && matches!(self.phase, WidgetPhase::Open)
+    }
+
+    #[cfg(any(windows, test))]
+    fn begin_action_feedback(&mut self, generation: u64) -> bool {
+        if !self.allows_clip(generation) {
+            return false;
+        }
+        self.keep_action_visible = true;
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    fn skip_action_blur(&mut self) -> bool {
+        // A launched app or its action can take focus before reporting back.
+        // Spare that blur once; explicit dismissal and subsequent blurs still close.
+        matches!(self.phase, WidgetPhase::Open) && std::mem::take(&mut self.keep_action_visible)
     }
 
     fn request<E>(
@@ -175,6 +197,7 @@ fn allows_invoke(label: &str, command: &str) -> bool {
         "quick_actions_apps" => matches!(label, "main" | LABEL),
         "set_surface_clip" => crate::window_clip::may_create_layer(label, false),
         "launch_quick_actions_app"
+        | "run_quick_action"
         | "open_quick_actions_settings"
         | "request_close_quick_actions"
         | "hide_quick_actions" => label == LABEL,
@@ -324,6 +347,28 @@ pub(crate) fn allows_surface_clip(app: &AppHandle, generation: u64) -> bool {
         .0
         .try_lock()
         .is_ok_and(|flow| flow.allows_clip(generation))
+}
+
+#[cfg(windows)]
+pub(crate) fn begin_action_feedback(app: &AppHandle, request_id: &str) -> bool {
+    let Some(generation) = request_id
+        .split_once(':')
+        .and_then(|(generation, _)| generation.parse().ok())
+    else {
+        return false;
+    };
+    app.state::<CloseState>()
+        .0
+        .lock()
+        .is_ok_and(|mut flow| flow.begin_action_feedback(generation))
+}
+
+#[cfg(windows)]
+pub(crate) fn skip_action_blur(app: &AppHandle) -> bool {
+    app.state::<CloseState>()
+        .0
+        .try_lock()
+        .is_ok_and(|mut flow| flow.skip_action_blur())
 }
 
 fn schedule_close_timeout(window: &WebviewWindow, generation: u64, delay: Duration) {

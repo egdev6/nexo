@@ -5,7 +5,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::quick_actions_menus::{MenuCache, rfc3339};
+use crate::{
+    quick_actions_menus::{MenuCache, rfc3339},
+    quick_actions_pending::{
+        ActionEvent, ActionResult, DEFER_WINDOW, PendingActions, ResultWindow, WidgetAction,
+    },
+};
 use nexo_protocol::{
     AppInfo, Capability, DEFAULT_HEARTBEAT_INTERVAL_MS, MAX_LINE_BYTES, MAX_MENU_ITEMS,
     MISSED_HEARTBEATS_LIMIT, MenuItem, Message, PROTOCOL_VERSION, ProtocolError, QUIT_TIMEOUT_MS,
@@ -13,7 +18,8 @@ use nexo_protocol::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
+    time::Instant,
 };
 
 #[cfg(test)]
@@ -119,8 +125,8 @@ enum Outgoing {
     Show,
     Unified(bool),
     Action {
-        revision: u64,
         item_id: String,
+        origin: ActionOrigin,
     },
     Quit {
         id: u64,
@@ -129,11 +135,59 @@ enum Outgoing {
     HeartbeatAck(u64),
 }
 
+#[derive(Clone)]
+enum ActionOrigin {
+    Current {
+        revision: u64,
+        request_id: Option<String>,
+    },
+    Deferred {
+        request_id: String,
+        deadline: Instant,
+    },
+}
+
+impl ActionOrigin {
+    fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Current { request_id, .. } => request_id.as_deref(),
+            Self::Deferred { request_id, .. } => Some(request_id),
+        }
+    }
+}
+
 struct Entry {
     view: AppSnapshot,
     outgoing: mpsc::Sender<Outgoing>,
     pending: HashMap<u64, oneshot::Sender<(tokio::time::Instant, QuitOutcome)>>,
     last_heartbeat: tokio::time::Instant,
+    action_results: ResultWindow,
+}
+
+impl Entry {
+    fn has_action(&self, item_id: &str) -> bool {
+        self.view.capabilities.contains(&Capability::Menu)
+            && self
+                .view
+                .menu
+                .iter()
+                .any(|item| item.id == item_id && item.enabled)
+    }
+
+    fn enqueue_action(&self, revision: u64, item_id: &str, request_id: Option<String>) -> bool {
+        self.view.menu_revision == revision
+            && self.has_action(item_id)
+            && self
+                .outgoing
+                .try_send(Outgoing::Action {
+                    item_id: item_id.into(),
+                    origin: ActionOrigin::Current {
+                        revision,
+                        request_id,
+                    },
+                })
+                .is_ok()
+    }
 }
 
 #[derive(Default)]
@@ -147,6 +201,7 @@ struct Registry {
     require_presentation: bool,
     notice: Option<Notice>,
     launching: Option<(String, watch::Sender<()>)>,
+    deferred: PendingActions,
 }
 
 #[derive(Clone)]
@@ -158,6 +213,8 @@ pub(crate) struct Hub {
     changed: watch::Sender<u64>,
     presented: watch::Sender<u64>,
     menus: watch::Sender<MenuCache>,
+    action_events: broadcast::Sender<ActionEvent>,
+    deferred_changed: watch::Sender<()>,
 }
 
 struct Registration {
@@ -306,6 +363,67 @@ impl Hub {
             changed,
             presented,
             menus: watch::Sender::new(MenuCache::default()),
+            action_events: broadcast::channel(OUTGOING_CAPACITY).0,
+            deferred_changed: watch::Sender::new(()),
+        }
+    }
+
+    pub(crate) fn subscribe_action_events(&self) -> broadcast::Receiver<ActionEvent> {
+        self.action_events.subscribe()
+    }
+
+    /// The caller resolves the normal launch target first. Reserve before launch so
+    /// even a fast registration can consume the action. Return whether to launch.
+    pub(crate) fn defer_quick_action(
+        &self,
+        action: WidgetAction,
+        requested_at: Instant,
+    ) -> Result<bool, &'static str> {
+        let id = action.id.clone();
+        let deadline = requested_at + DEFER_WINDOW;
+        let needs_launch = {
+            let mut registry = self.registry.lock().unwrap();
+            if registry.exiting
+                || registry
+                    .apps
+                    .get(&id)
+                    .is_some_and(|entry| !entry.view.responsive)
+            {
+                return Err("nexo.quickActions.unavailable");
+            }
+            let now = Instant::now();
+            if let Some(expired) = registry.deferred.expire(&id, now) {
+                let _ = self.action_events.send(ActionEvent::Expired(expired));
+            }
+            if deadline <= now {
+                let _ = self.action_events.send(ActionEvent::Expired(action));
+                return Ok(false);
+            }
+            let needs_launch = registry.deferred.defer(action, deadline, now);
+            // A connection may have appeared while the launch target was being resolved.
+            self.deferred_changed.send_replace(());
+            needs_launch && !registry.apps.contains_key(&id)
+        };
+        let hub = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            let mut registry = hub.registry.lock().unwrap();
+            if let Some(expired) = registry.deferred.expire(&id, Instant::now()) {
+                let _ = hub.action_events.send(ActionEvent::Expired(expired));
+            }
+        });
+        Ok(needs_launch)
+    }
+
+    pub(crate) fn quick_action_launch_failed(&self, action: &WidgetAction) {
+        let mut registry = self.registry.lock().unwrap();
+        // If the app connected independently, the pending action can still run.
+        if !registry.apps.contains_key(&action.id)
+            && let Some(failed) = registry
+                .deferred
+                .launch_failed(&action.id, &action.request_id)
+        {
+            let _ = self.action_events.send(ActionEvent::LaunchFailed(failed));
         }
     }
 
@@ -407,6 +525,7 @@ impl Hub {
                             outgoing,
                             pending: HashMap::new(),
                             last_heartbeat: tokio::time::Instant::now(),
+                            action_results: ResultWindow::default(),
                         },
                     );
                     self.changed(&mut registry);
@@ -433,27 +552,41 @@ impl Hub {
         item_id: &str,
     ) -> bool {
         let registry = self.registry.lock().unwrap();
-        let Some(entry) = registry.apps.get(id) else {
-            return false;
-        };
-        if entry.view.generation != generation
-            || entry.view.menu_revision != menu_revision
-            || !entry.view.capabilities.contains(&Capability::Menu)
-            || !entry
-                .view
-                .menu
-                .iter()
-                .any(|item| item.id == item_id && item.enabled)
-        {
-            return false;
+        registry.apps.get(id).is_some_and(|entry| {
+            entry.view.generation == generation
+                && entry.enqueue_action(menu_revision, item_id, None)
+        })
+    }
+
+    /// True = enqueued, false = closed (the caller may resolve and launch it).
+    pub(crate) fn send_quick_action(
+        &self,
+        action: &WidgetAction,
+        live: Option<(u64, u64)>,
+    ) -> Result<bool, &'static str> {
+        const UNAVAILABLE: &str = "nexo.quickActions.unavailable";
+        let mut registry = self.registry.lock().unwrap();
+        if registry.exiting {
+            return Err(UNAVAILABLE);
         }
-        entry
-            .outgoing
-            .try_send(Outgoing::Action {
-                revision: menu_revision,
-                item_id: item_id.into(),
-            })
-            .is_ok()
+        let Some(entry) = registry.apps.get(&action.id) else {
+            return if live.is_some() {
+                Err(UNAVAILABLE)
+            } else {
+                Ok(false)
+            };
+        };
+        let (generation, revision) =
+            live.unwrap_or((entry.view.generation, entry.view.menu_revision));
+        if !entry.view.responsive
+            || generation != entry.view.generation
+            || !entry.enqueue_action(revision, &action.item_id, Some(action.request_id.clone()))
+        {
+            return Err(UNAVAILABLE);
+        }
+        registry.deferred.discard(&action.id);
+        self.deferred_changed.send_replace(());
+        Ok(true)
     }
 
     pub(crate) fn show(&self, id: &str, generation: u64) -> bool {
@@ -690,6 +823,7 @@ impl Hub {
         let mut registry = self.registry.lock().unwrap();
         registry.exiting = true;
         self.shutdown.send_replace(true);
+        registry.deferred.clear();
         if !registry.apps.is_empty() {
             registry.apps.clear();
             self.changed(&mut registry);
@@ -713,14 +847,20 @@ impl Hub {
             Outgoing::Unified(value) if entry.view.unified == *value => {
                 Some(Message::Unified { value: *value })
             }
-            Outgoing::Action { revision, item_id }
-                if entry.view.menu_revision == *revision
-                    && entry.view.capabilities.contains(&Capability::Menu)
-                    && entry
-                        .view
-                        .menu
-                        .iter()
-                        .any(|item| item.id == *item_id && item.enabled) =>
+            Outgoing::Action { item_id, origin }
+                if entry.has_action(item_id)
+                    && match origin {
+                        ActionOrigin::Current { revision, .. } => {
+                            entry.view.menu_revision == *revision
+                        }
+                        ActionOrigin::Deferred { request_id, .. } => {
+                            !registry.exiting
+                                && registry
+                                    .deferred
+                                    .active(&registration.id, Instant::now())
+                                    .is_some_and(|pending| pending.action.request_id == *request_id)
+                        }
+                    } =>
             {
                 Some(Message::Action {
                     item_id: item_id.clone(),
@@ -749,14 +889,26 @@ impl Hub {
         outgoing: Outgoing,
     ) -> io::Result<()> {
         let mut changed = self.changed.subscribe();
+        let mut deferred_changed = self.deferred_changed.subscribe();
         let Some(message) = self.outgoing_message(registration, &outgoing) else {
             return Ok(());
         };
         let line = encode(version, &message).map_err(io::Error::other)?;
         let deadline = match outgoing {
-            Outgoing::Quit { deadline, .. } => deadline,
+            Outgoing::Quit { deadline, .. }
+            | Outgoing::Action {
+                origin: ActionOrigin::Deferred { deadline, .. },
+                ..
+            } => deadline,
             _ => tokio::time::Instant::now() + Duration::from_millis(u64::from(QUIT_TIMEOUT_MS)),
         };
+        let deferred = matches!(
+            outgoing,
+            Outgoing::Action {
+                origin: ActionOrigin::Deferred { .. },
+                ..
+            }
+        );
         let write = writer.write_all(line.as_bytes());
         tokio::pin!(write);
         loop {
@@ -768,8 +920,94 @@ impl Hub {
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "outgoing frame became stale"));
                     }
                 }
-                result = &mut write => return result,
+                change = deferred_changed.changed(), if deferred => {
+                    if change.is_err() || self.outgoing_message(registration, &outgoing).is_none() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "pending action became stale"));
+                    }
+                }
+                result = &mut write => {
+                    result?;
+                    if let Outgoing::Action { item_id, origin } = outgoing {
+                        self.action_written(registration, item_id, origin);
+                    }
+                    return Ok(());
+                },
             }
+        }
+    }
+
+    fn deferred_command(&self, registration: &Registration) -> Option<Outgoing> {
+        let registry = self.registry.lock().unwrap();
+        let entry = registry.apps.get(&registration.id)?;
+        let pending = registry.deferred.active(&registration.id, Instant::now())?;
+        (entry.view.generation == registration.generation
+            && !registry.exiting
+            && entry.has_action(&pending.action.item_id))
+        .then(|| Outgoing::Action {
+            item_id: pending.action.item_id.clone(),
+            origin: ActionOrigin::Deferred {
+                request_id: pending.action.request_id.clone(),
+                deadline: pending.deadline,
+            },
+        })
+    }
+
+    fn action_written(&self, registration: &Registration, item_id: String, origin: ActionOrigin) {
+        let mut registry = self.registry.lock().unwrap();
+        let Some(entry) = registry
+            .apps
+            .get_mut(&registration.id)
+            .filter(|entry| entry.view.generation == registration.generation)
+        else {
+            return;
+        };
+        let expects_result = entry.view.capabilities.contains(&Capability::ActionResult);
+        let request_id = origin.request_id();
+        if expects_result {
+            entry.action_results.sent(
+                item_id.clone(),
+                request_id.map(str::to_owned),
+                Instant::now(),
+            );
+        }
+        let Some(request_id) = request_id else { return };
+        let action = if matches!(origin, ActionOrigin::Deferred { .. }) {
+            registry.deferred.delivered(&registration.id, request_id)
+        } else {
+            Some(WidgetAction {
+                id: registration.id.clone(),
+                item_id,
+                request_id: request_id.into(),
+            })
+        };
+        if let Some(action) = action {
+            let _ = self.action_events.send(ActionEvent::Delivered {
+                action,
+                expects_result,
+            });
+        }
+    }
+
+    fn action_result(
+        &self,
+        registration: &Registration,
+        item_id: String,
+        ok: bool,
+        message: Option<String>,
+    ) {
+        let mut registry = self.registry.lock().unwrap();
+        if let Some(entry) = registry.apps.get_mut(&registration.id)
+            && entry.view.generation == registration.generation
+            && entry.view.capabilities.contains(&Capability::ActionResult)
+            && let Some(request_id) = entry.action_results.accept(&item_id, Instant::now())
+        {
+            let _ = self.action_events.send(ActionEvent::Result(ActionResult {
+                id: registration.id.clone(),
+                item_id,
+                request_id,
+                ok,
+                message,
+            }));
         }
     }
 
@@ -813,6 +1051,7 @@ impl Hub {
         });
         entry.view.menu = items;
         entry.view.menu_revision += 1;
+        self.deferred_changed.send_replace(());
         self.changed(&mut registry);
         true
     }
@@ -903,6 +1142,7 @@ impl Hub {
             }
             _ => return,
         };
+        let action_result = capabilities.contains(&Capability::ActionResult);
         let (outgoing, mut commands) = mpsc::channel(OUTGOING_CAPACITY);
         let (registration, unified, presentation) =
             match self.register(app, capabilities, outgoing.clone()).await {
@@ -929,7 +1169,7 @@ impl Hub {
                 }
             }
         }
-        if send(&mut writer, version, &Message::Registered)
+        if send(&mut writer, version, &Message::Registered { action_result })
             .await
             .is_err()
         {
@@ -951,11 +1191,24 @@ impl Hub {
         let mut deadline = last_heartbeat + timeout;
         let mut responsive = true;
         let writes = async {
-            while let Some(command) = commands.recv().await {
+            let mut deferred = self.deferred_changed.subscribe();
+            loop {
+                // Only this connection's writer can send its pending action. Keep
+                // it available until a complete frame is written, not just queued.
+                let command = if let Some(action) = self.deferred_command(&registration) {
+                    action
+                } else {
+                    tokio::select! {
+                        _ = deferred.changed() => continue,
+                        command = commands.recv() => match command {
+                            Some(command) => command,
+                            None => return Ok::<(), io::Error>(()),
+                        },
+                    }
+                };
                 self.write_outgoing(&mut writer, &registration, version, command)
                     .await?;
             }
-            Ok::<(), io::Error>(())
         };
         tokio::pin!(writes);
         loop {
@@ -973,6 +1226,7 @@ impl Hub {
                         if outgoing.try_send(Outgoing::HeartbeatAck(seq)).is_err() { return; }
                     }
                     Ok(Message::Menu { items }) => if !self.replace_menu(&registration, items) { return; },
+                    Ok(Message::ActionResult { item_id, ok, message }) => self.action_result(&registration, item_id, ok, message),
                     Ok(Message::QuitResult { id, accepted, reason }) => self.quit_result(&registration, id, accepted, reason),
                     Ok(Message::Bye) | Err(_) => return,
                     _ => return,

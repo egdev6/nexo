@@ -1,7 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { activateConnectedMenuItem } from '../apps';
 import type { Language, QuickActionsApp, QuickActionsAppSetting, QuickActionsMode } from '../model';
 import { type RegistryApp, type RegistryItem, type RegistrySnapshot, subscribeRegistry } from '../shell/registry';
 
@@ -21,8 +20,23 @@ export interface WidgetApp {
   name: string;
   iconUrl?: string;
   connection: RegistryApp | undefined;
-  actions: RegistryItem[];
+  launchable: boolean;
+  actions: (NonNullable<QuickActionsApp['actions']>[number] & Pick<RegistryItem, 'enabled'>)[];
 }
+
+interface ActionRequest {
+  id: string;
+  itemId: string;
+  requestId: string;
+}
+
+type ResultEvent = Omit<ActionRequest, 'requestId'> & { requestId?: string; ok: boolean; message?: string };
+export type ActionState = ActionRequest &
+  (
+    | { phase: 'opening' | 'connectFailed' | 'launchFailed' | 'resultTimeout' }
+    | { phase: 'sending' | 'confirming'; timer: number }
+    | { phase: 'result'; ok: boolean; message?: string }
+  );
 
 type LaunchFailure = 'connectFailed' | 'launchFailed';
 export type LaunchPhase = 'opening' | LaunchFailure;
@@ -38,6 +52,7 @@ interface WidgetState {
   apps: WidgetApp[];
   appId: string | null;
   launches: ReadonlyMap<string, LaunchState>;
+  action: ActionState | null;
   highlight: { index: number; pointer: boolean } | null;
   phase: 'ready' | 'pending' | 'failed';
   motion: Motion;
@@ -51,6 +66,7 @@ const initial: WidgetState = {
   apps: [],
   appId: null,
   launches: new Map(),
+  action: null,
   highlight: null,
   phase: 'ready',
   motion: 'open',
@@ -58,12 +74,21 @@ const initial: WidgetState = {
 };
 const turn = 2 * Math.PI;
 const connectionTimeout = 20_000;
+const resultTimeout = 10_000;
 
+export const actionElementId = (index: number) => `quick-actions-item-${index}`;
 export const angleOf = (index: number, count: number) => -Math.PI / 2 + (index * turn) / count;
 export const canShow = (app: RegistryApp) => app.responsive && app.capabilities.includes('show');
+export const canRun = (app: WidgetApp) => app.connection?.responsive ?? app.launchable;
+export const actionBusy = (action: ActionState | null) => action?.phase === 'opening' || action?.phase === 'sending' || action?.phase === 'confirming';
 const selectedApp = (state: WidgetState) => state.apps.find(({ id }) => id === state.appId);
 const isClosing = (state: WidgetState) => state.closeRequested || state.motion === 'closing';
-const inputLocked = (state: WidgetState) => isClosing(state) || state.phase === 'pending';
+const inputLocked = (state: WidgetState) => isClosing(state) || state.phase === 'pending' || actionBusy(state.action);
+
+function matchesRequest(state: WidgetState, event: ResultEvent | ActionRequest) {
+  const { action } = state;
+  return !isClosing(state) && action && actionBusy(action) && action.id === event.id && action.itemId === event.itemId && action.requestId === event.requestId;
+}
 
 function appIconUrl({ source, iconUrl }: QuickActionsApp) {
   if (typeof iconUrl !== 'string') return undefined;
@@ -80,20 +105,26 @@ function reconcileApps(state: WidgetState, registry = state.registry, catalog = 
   const apps = (state.opening?.apps ?? []).flatMap(({ id, enabled, disabledActions }) => {
     const listed = included.get(id);
     if (!enabled || !listed) return [];
-    // The catalog controls membership, but only the live registry can supply actionable menus.
     const connection = connected.get(id);
-    const actions = connection?.capabilities.includes('menu') ? connection.menu.filter(({ id: itemId }) => !disabledActions.includes(itemId)) : [];
-    return [{ id, name: connection?.app.name ?? listed.name, iconUrl: appIconUrl(listed), connection, actions }];
+    const menu = connection
+      ? connection.capabilities.includes('menu')
+        ? connection.menu
+        : []
+      : (listed.actions ?? []).map((action) => ({ ...action, enabled: true }));
+    const actions = menu.filter(({ id: itemId }) => !disabledActions.includes(itemId));
+    return [{ id, name: connection?.app.name ?? listed.name, iconUrl: appIconUrl(listed), connection, launchable: listed.launchable, actions }];
   });
-  const previous = selectedApp(state)?.connection;
+  const previous = selectedApp(state);
   const app = apps.find(({ id }) => id === state.appId) ?? apps[0];
   const highlight =
     state.highlight &&
-    app?.connection?.responsive &&
-    previous?.app.id === app.id &&
-    previous.generation === app.connection.generation &&
-    previous.menu_revision === app.connection.menu_revision &&
-    app.actions[state.highlight.index]?.enabled
+    app &&
+    canRun(app) &&
+    previous?.id === app.id &&
+    previous.connection?.generation === app.connection?.generation &&
+    previous.connection?.menu_revision === app.connection?.menu_revision &&
+    app.actions[state.highlight.index]?.enabled &&
+    app.actions[state.highlight.index]?.id === previous.actions[state.highlight.index]?.id
       ? state.highlight
       : null;
   return { ...state, registry, catalog, apps, appId: app?.id ?? null, highlight };
@@ -103,8 +134,13 @@ function stopLaunch(launch: LaunchState | undefined) {
   if (launch?.phase === 'opening') window.clearTimeout(launch.timer);
 }
 
-function stopLaunches(launches: ReadonlyMap<string, LaunchState>) {
-  for (const launch of launches.values()) stopLaunch(launch);
+function stopTimers(state: WidgetState) {
+  for (const launch of state.launches.values()) stopLaunch(launch);
+  stopActionTimer(state.action);
+}
+
+function stopActionTimer(action: ActionState | null) {
+  if (action && 'timer' in action) window.clearTimeout(action.timer);
 }
 
 function panelSide(): Side {
@@ -119,6 +155,7 @@ export function useQuickActions() {
   const [view, setView] = useState(initial);
   // Native release can follow pointer input before React has committed a render.
   const current = useRef(initial);
+  const sequence = useRef(0);
   const stage = useRef<HTMLDivElement>(null);
   const wheel = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -131,7 +168,7 @@ export function useQuickActions() {
   const clearOpening = useCallback(() => {
     const state = current.current;
     if (!state.opening) return;
-    stopLaunches(state.launches);
+    stopTimers(state);
     commit({ ...initial, registry: state.registry });
   }, [commit]);
 
@@ -167,7 +204,7 @@ export function useQuickActions() {
     async (command: () => Promise<boolean | null>) => {
       const state = current.current;
       if (!state.opening || inputLocked(state)) return;
-      commit({ ...state, phase: 'pending' });
+      commit({ ...state, phase: 'pending', action: null });
       let accepted: boolean | null;
       try {
         accepted = await command();
@@ -181,14 +218,50 @@ export function useQuickActions() {
     [commit, dismiss],
   );
 
+  const requestAction = useCallback(
+    (app: WidgetApp, itemId: string) => {
+      const state = current.current;
+      if (!state.opening || inputLocked(state) || selectedApp(state) !== app || !canRun(app) || state.launches.get(app.id)?.phase === 'opening') return;
+      const { connection } = app;
+      const request = { id: app.id, itemId, requestId: `${state.opening.generation}:${++sequence.current}` };
+      const fail = (error?: unknown) => {
+        const latest = current.current;
+        if (latest.action !== attempt || isClosing(latest)) return;
+        stopActionTimer(attempt);
+        if (!connection && error !== 'nexo.quickActions.unavailable') {
+          commit({ ...latest, action: { ...request, phase: 'launchFailed' } });
+        } else {
+          commit({ ...latest, action: null, phase: 'failed' });
+        }
+      };
+      const attempt: ActionState = connection
+        ? { ...request, phase: 'sending', timer: window.setTimeout(fail, resultTimeout) }
+        : { ...request, phase: 'opening' };
+      commit({ ...state, action: attempt, phase: 'ready', highlight: null });
+      void invoke<boolean | null>('run_quick_action', {
+        ...request,
+        ...(connection && { generation: connection.generation, menuRevision: connection.menu_revision }),
+      }).then((accepted) => {
+        if (accepted === false) fail();
+      }, fail);
+    },
+    [commit],
+  );
+
   const run = useCallback(
     (app: WidgetApp, index: number) => {
-      const { connection } = app;
       const item = app.actions[index];
-      if (selectedApp(current.current) !== app || !connection?.responsive || !item?.enabled) return;
-      void execute(() => activateConnectedMenuItem(app.id, connection.generation, connection.menu_revision, item.id));
+      if (item?.enabled) requestAction(app, item.id);
     },
-    [execute],
+    [requestAction],
+  );
+
+  const retryAction = useCallback(
+    (app: WidgetApp) => {
+      const { action } = current.current;
+      if (action?.phase === 'connectFailed' && action.id === app.id) requestAction(app, action.itemId);
+    },
+    [requestAction],
   );
 
   const show = useCallback(
@@ -204,7 +277,15 @@ export function useQuickActions() {
     (app: WidgetApp) => {
       const state = current.current;
       const { id } = app;
-      if (!state.opening || inputLocked(state) || selectedApp(state) !== app || app.connection || state.launches.get(id)?.phase === 'opening') return;
+      if (
+        !state.opening ||
+        inputLocked(state) ||
+        selectedApp(state) !== app ||
+        app.connection ||
+        !app.launchable ||
+        state.launches.get(id)?.phase === 'opening'
+      )
+        return;
       const fail = (phase: LaunchFailure) => {
         const latest = current.current;
         if (latest.launches.get(id) !== attempt) return;
@@ -212,7 +293,7 @@ export function useQuickActions() {
         commit({ ...latest, launches: new Map(latest.launches).set(id, { phase }) });
       };
       const attempt: LaunchState = { phase: 'opening', timer: window.setTimeout(() => fail('connectFailed'), connectionTimeout) };
-      commit({ ...state, launches: new Map(state.launches).set(id, attempt) });
+      commit({ ...state, action: null, highlight: null, launches: new Map(state.launches).set(id, attempt) });
       wheel.current?.focus({ preventScroll: true });
       void invoke('launch_quick_actions_app', { id }).catch(() => fail('launchFailed'));
     },
@@ -248,7 +329,7 @@ export function useQuickActions() {
   function hover(app: WidgetApp, index: number, entering: boolean) {
     const state = current.current;
     if (!state.opening || inputLocked(state) || selectedApp(state) !== app) return;
-    if (entering && app.connection?.responsive && app.actions[index]?.enabled) {
+    if (entering && canRun(app) && app.actions[index]?.enabled) {
       commit({ ...state, highlight: { index, pointer: true } });
     } else if (state.highlight?.pointer && state.highlight.index === index) {
       commit({ ...state, highlight: null });
@@ -291,7 +372,7 @@ export function useQuickActions() {
       listen<Opened>('quick-actions-opened', ({ payload }) => {
         if (!mounted) return;
         const state = current.current;
-        stopLaunches(state.launches);
+        stopTimers(state);
         commit({
           ...initial,
           registry: state.registry,
@@ -305,7 +386,7 @@ export function useQuickActions() {
       listen<{ generation: number }>('quick-actions-closing', ({ payload: { generation } }) => {
         const state = current.current;
         if (!mounted || state.opening?.generation !== generation || state.motion === 'closing') return;
-        stopLaunches(state.launches);
+        stopTimers(state);
         commit({ ...state, motion: 'closing' });
         if (reducedMotion?.matches) finishMotion(generation, 'closing');
       }),
@@ -324,6 +405,43 @@ export function useQuickActions() {
         else dismiss();
       }),
     );
+    watch(
+      listen<ActionRequest & { expectsResult: boolean }>('quick-actions-delivered', ({ payload }) => {
+        const state = current.current;
+        if (!mounted || !matchesRequest(state, payload)) return;
+        stopActionTimer(state.action);
+        if (!payload.expectsResult) {
+          dismiss();
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          const latest = current.current;
+          if (matchesRequest(latest, payload)) commit({ ...latest, action: { ...payload, phase: 'resultTimeout' } });
+        }, resultTimeout);
+        commit({ ...state, action: { ...payload, phase: 'confirming', timer } });
+      }),
+    );
+    watch(
+      listen<ResultEvent>('quick-actions-result', ({ payload }) => {
+        const state = current.current;
+        if (!mounted || !payload.requestId || !matchesRequest(state, payload)) return;
+        stopActionTimer(state.action);
+        commit({ ...state, action: { ...payload, requestId: payload.requestId, phase: 'result' } });
+      }),
+    );
+    for (const [name, phase] of [
+      ['quick-actions-pending-expired', 'connectFailed'],
+      ['quick-actions-launch-failed', 'launchFailed'],
+    ] as const) {
+      watch(
+        listen<ActionRequest>(name, ({ payload }) => {
+          const state = current.current;
+          if (mounted && state.action?.phase === 'opening' && matchesRequest(state, payload)) {
+            commit({ ...state, action: { ...payload, phase } });
+          }
+        }),
+      );
+    }
     watch(
       subscribeRegistry((registry) => {
         const state = current.current;
@@ -351,7 +469,7 @@ export function useQuickActions() {
         dismiss();
         return;
       }
-      if (event.ctrlKey || event.altKey || event.metaKey || state.phase === 'pending') return;
+      if (event.ctrlKey || event.altKey || event.metaKey || inputLocked(state)) return;
       const { apps } = state;
       const app = selectedApp(state);
       if (!app) return;
@@ -363,21 +481,22 @@ export function useQuickActions() {
         wheel.current?.focus({ preventScroll: true });
       } else if (key === 'ArrowUp' || key === 'ArrowDown') {
         event.preventDefault();
-        if (!app.connection?.responsive) return;
+        if (!canRun(app) || state.launches.get(app.id)?.phase === 'opening') return;
         const indices = app.actions.flatMap((item, index) => (item.enabled ? [index] : []));
         if (!indices.length) return;
         const at = state.highlight ? indices.indexOf(state.highlight.index) : -1;
         const index = indices[at < 0 ? 0 : (at + (key === 'ArrowDown' ? 1 : -1) + indices.length) % indices.length];
         commit({ ...state, highlight: { index, pointer: false } });
         list.current?.focus({ preventScroll: true });
-        list.current?.children[index]?.scrollIntoView?.({ block: 'nearest' });
+        list.current?.querySelector(`#${actionElementId(index)}`)?.scrollIntoView?.({ block: 'nearest' });
       } else if (key === 'Enter' || /^[1-9]$/.test(key)) {
         event.preventDefault();
         if (event.repeat) return;
         if (key !== 'Enter') run(app, Number(key) - 1);
+        else if (event.shiftKey && app.connection) show(app);
+        else if (state.action?.phase === 'connectFailed' && state.action.id === app.id) retryAction(app);
+        else if (state.highlight && !event.shiftKey) run(app, state.highlight.index);
         else if (!app.connection) launch(app);
-        else if (event.shiftKey) show(app);
-        else if (state.highlight) run(app, state.highlight.index);
       }
     }
 
@@ -395,14 +514,14 @@ export function useQuickActions() {
     reducedMotion?.addEventListener('change', onMotionPreference);
     return () => {
       mounted = false;
-      stopLaunches(current.current.launches);
+      stopTimers(current.current);
       current.current = { ...initial, registry: current.current.registry };
       for (const stop of stops) stop();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', onClick);
       reducedMotion?.removeEventListener('change', onMotionPreference);
     };
-  }, [clearOpening, commit, dismiss, finishMotion, launch, run, selectApp, show]);
+  }, [clearOpening, commit, dismiss, finishMotion, launch, retryAction, run, selectApp, show]);
 
-  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show, launch, openSettings, finishMotion };
+  return { view, app: selectedApp(view), stage, wheel, list, aim, selectApp, hover, run, show, launch, retryAction, openSettings, finishMotion };
 }

@@ -24,9 +24,28 @@ Each app has these common fields:
 | `featured` | yes | Boolean metadata for the news consumer. |
 | `links` | no | Object with optional HTTPS `github` and `youtube` links. |
 | `news` | yes | App-scoped news entries; may be empty. |
+| `actions` | no | Up to 20 app-scoped actions, independent of platform. |
 | `platforms` | yes | Nonempty object mapping platform keys to release entries. |
 
-Keys match `^(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)$`, for example
+An action has a required string `id` and `label`, and may have a string `icon` and `group`.
+Use the exact, case-sensitive [protocol menu item ID](protocol.md) for `id`, not the app ID.
+IDs must be unique within the app. The `label` can have up to 60 Unicode code points, the
+`group` label up to 40, and the `icon` identifier up to 32. Unknown icons render without an
+icon; they do not invalidate an action. Omit `actions` or use `[]` when no actions are
+declared. As for invalid links or detection hints, a malformed action list or entry (including
+null, duplicate IDs, or exceeded limits) rejects the **whole catalog**, not just the app or
+the field.
+
+```json
+{
+  "actions": [
+    { "id": "new-capture", "label": "New capture", "icon": "camera", "group": "Capture" },
+    { "id": "pause", "label": "Pause" }
+  ]
+}
+```
+
+Platform keys match `^(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)$`, for example
 `windows-x86_64`, `darwin-aarch64`, `darwin-x86_64`, and `linux-x86_64`. Every entry contains:
 
 | Field | Required | Meaning |

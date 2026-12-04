@@ -8,6 +8,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHal
 
 use super::{Hub, QuitOutcome};
 
+const LEGACY_REGISTERED: Message = Message::Registered {
+    action_result: false,
+};
+
 struct Client {
     reader: BufReader<ReadHalf<DuplexStream>>,
     writer: WriteHalf<DuplexStream>,
@@ -53,7 +57,7 @@ impl Client {
 
     async fn register(&mut self, id: &str) {
         self.send(registration(id, "1.2.3")).await;
-        assert_eq!(self.receive().await, Message::Registered);
+        assert_eq!(self.receive().await, LEGACY_REGISTERED);
     }
 
     async fn raw(&mut self, bytes: &[u8]) {
@@ -70,15 +74,22 @@ impl Client {
     }
 
     async fn receive(&mut self) -> Message {
+        decode(&self.receive_line().await, PROTOCOL_VERSION).expect("valid protocol reply")
+    }
+
+    async fn receive_line(&mut self) -> String {
         let mut line = String::new();
         let count = tokio::time::timeout(Duration::from_secs(1), self.reader.read_line(&mut line))
             .await
             .expect("server should reply")
             .expect("read reply");
         assert_ne!(count, 0, "server closed before sending the expected reply");
-        decode(&line, PROTOCOL_VERSION).expect("valid protocol reply")
+        line
     }
 }
+
+#[path = "quick_action_tests.rs"]
+mod quick_action_tests;
 
 fn registration(id: &str, version: &str) -> Message {
     Message::Register {
@@ -164,7 +175,7 @@ async fn tray_rebuild_failure_keeps_ipc_and_previous_menu_until_next_trigger() {
         })
         .await;
     assert_eq!(attempt_rx.recv().await, Some(true));
-    assert_eq!(beta.receive().await, Message::Registered);
+    assert_eq!(beta.receive().await, LEGACY_REGISTERED);
     assert_eq!(*menu.lock().unwrap(), vec!["App alpha", "App beta"]);
     alpha.send(Message::Heartbeat { seq: 42 }).await;
     assert_eq!(alpha.receive().await, Message::HeartbeatAck { seq: 42 });
@@ -410,7 +421,7 @@ fn launch_serializes_its_own_registration_without_delaying_other_registrations()
                     "launching app registered before the launch finished"
                 );
                 pending_tx.send(()).unwrap();
-                assert_eq!(target.receive().await, Message::Registered);
+                assert_eq!(target.receive().await, LEGACY_REGISTERED);
                 target.send(Message::Heartbeat { seq: 10 }).await;
                 assert_eq!(target.receive().await, Message::HeartbeatAck { seq: 10 });
             });
@@ -528,7 +539,7 @@ async fn registered_waits_until_the_app_has_a_tray_menu() {
         "registered before tray presentation"
     );
     hub.mark_presented(snapshot.revision);
-    assert_eq!(client.receive().await, Message::Registered);
+    assert_eq!(client.receive().await, LEGACY_REGISTERED);
     client.send(Message::Heartbeat { seq: 7 }).await;
     assert_eq!(client.receive().await, Message::HeartbeatAck { seq: 7 });
 }
@@ -627,6 +638,8 @@ fn item(id: &str, enabled: bool, checked: Option<bool>) -> MenuItem {
         label: format!("Label {id}"),
         enabled,
         checked,
+        icon: None,
+        group: None,
     }
 }
 
@@ -848,7 +861,7 @@ async fn malformed_utf8_wrong_version_and_order_close_the_session() {
     for bad in [
         b"\xff\n".to_vec(),
         b"{\"v\":2,\"type\":\"heartbeat\",\"seq\":1}\n".to_vec(),
-        encode(1, &Message::Registered).unwrap().into_bytes(),
+        encode(1, &LEGACY_REGISTERED).unwrap().into_bytes(),
     ] {
         let hub = Hub::new();
         let mut client = Client::connect(&hub);
@@ -993,7 +1006,7 @@ async fn quit_correlates_accept_refusal_timeout_and_missing_capability() {
             capabilities: vec![Capability::Show],
         })
         .await;
-    assert_eq!(incapable.receive().await, Message::Registered);
+    assert_eq!(incapable.receive().await, LEGACY_REGISTERED);
     let beta = hub.snapshot().apps[1].generation;
     assert_eq!(hub.quit("beta", beta).await, QuitOutcome::Unavailable);
 }
@@ -1076,7 +1089,7 @@ async fn hub_quit_requests_each_app_concurrently_and_reports_failures() {
             capabilities: vec![],
         })
         .await;
-    assert_eq!(gamma.receive().await, Message::Registered);
+    assert_eq!(gamma.receive().await, LEGACY_REGISTERED);
     let worker = hub.clone();
     let quit = tokio::spawn(async move { worker.quit_all().await });
     let Message::Quit { id: first, .. } = alpha.receive().await else {
@@ -1154,7 +1167,7 @@ async fn undeclared_capabilities_are_never_sent_and_unsolicited_menu_closes() {
             capabilities: vec![],
         })
         .await;
-    assert_eq!(client.receive().await, Message::Registered);
+    assert_eq!(client.receive().await, LEGACY_REGISTERED);
     let entry = hub.snapshot().apps[0].clone();
     assert!(!hub.show("alpha", entry.generation));
     assert!(!hub.action("alpha", entry.generation, entry.menu_revision, "anything"));
@@ -1458,7 +1471,7 @@ fn vp_failed_launch_wakes_the_waiting_same_id_registration() {
             vp_wait(launch.done).await.unwrap(),
             Err("fake failure".into())
         );
-        assert_eq!(client.receive().await, Message::Registered);
+        assert_eq!(client.receive().await, LEGACY_REGISTERED);
         client.send(Message::Heartbeat { seq: 1 }).await;
         assert_eq!(client.receive().await, Message::HeartbeatAck { seq: 1 });
         assert_eq!(hub.snapshot().apps[0].app.id, "target");

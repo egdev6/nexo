@@ -88,18 +88,33 @@ fn vp_token_is_single_use_and_rejects_keep_bytes() {
         (exe.token.as_str(), "a\u{0}"),
     ] {
         assert!(
-            s.create(&store, &fs, token, name, None, now).is_err(),
+            s.create(&store, &fs, token, AppDetails::named(name), None, now)
+                .is_err(),
             "{token:?} {name:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
     assert!(
-        s.create(&store, &fs, &exe.token, "Tool", Some("forged"), now)
-            .is_err()
+        s.create(
+            &store,
+            &fs,
+            &exe.token,
+            AppDetails::named("Tool"),
+            Some("forged"),
+            now
+        )
+        .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let saved = s
-        .create(&store, &fs, &exe.token, "  My Tool ", None, now)
+        .create(
+            &store,
+            &fs,
+            &exe.token,
+            AppDetails::named("  My Tool "),
+            None,
+            now,
+        )
         .unwrap();
     assert_eq!(
         serde_json::to_value(&saved).unwrap()["app"]["name"],
@@ -107,7 +122,14 @@ fn vp_token_is_single_use_and_rejects_keep_bytes() {
     );
     let after = std::fs::read(&path).unwrap();
     assert_eq!(
-        s.create(&store, &fs, &exe.token, "Again", None, now),
+        s.create(
+            &store,
+            &fs,
+            &exe.token,
+            AppDetails::named("Again"),
+            None,
+            now
+        ),
         Err("nexo.local.refused".into())
     );
     assert_eq!(std::fs::read(&path).unwrap(), after);
@@ -130,7 +152,7 @@ fn vp_token_expires_and_cancel_beats_an_open_dialog() {
             &store,
             &fs,
             &exe.token,
-            "T",
+            AppDetails::named("T"),
             None,
             now + Duration::from_secs(600)
         )
@@ -144,7 +166,10 @@ fn vp_token_expires_and_cancel_beats_an_open_dialog() {
             .map(|_| ()),
         Err("nexo.local.refused".into())
     );
-    assert!(s.create(&store, &fs, &exe.token, "T", None, now).is_err());
+    assert!(
+        s.create(&store, &fs, &exe.token, AppDetails::named("T"), None, now)
+            .is_err()
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -171,15 +196,29 @@ fn vp_icon_is_copied_only_on_create_and_exe_is_rechecked() {
     *fs.gone.borrow_mut() = true;
     let before = std::fs::read(&path).unwrap();
     assert_eq!(
-        s.create(&store, &fs, &exe.token, "T", Some(&icon.token), now)
-            .map(|_| ()),
+        s.create(
+            &store,
+            &fs,
+            &exe.token,
+            AppDetails::named("T"),
+            Some(&icon.token),
+            now
+        )
+        .map(|_| ()),
         Err("nexo.local.missing".into())
     );
     assert!(fs.saved.borrow().is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     *fs.gone.borrow_mut() = false;
     let saved = s
-        .create(&store, &fs, &exe.token, "T", Some(&icon.token), now)
+        .create(
+            &store,
+            &fs,
+            &exe.token,
+            AppDetails::named("T"),
+            Some(&icon.token),
+            now,
+        )
         .unwrap();
     assert_eq!(
         serde_json::to_value(&saved).unwrap()["app"]["icon"],

@@ -9,6 +9,13 @@ export interface CatalogNews {
   kind: CatalogNewsKind;
 }
 
+export interface CatalogAction {
+  id: string;
+  label: string;
+  icon?: string;
+  group?: string;
+}
+
 export interface CatalogApp {
   id: string;
   name: string;
@@ -26,6 +33,7 @@ export interface CatalogApp {
   version?: string;
   links?: { github?: string; youtube?: string };
   detection?: { windows: { displayName: string; publisher: string; executableRelativePath: string } };
+  actions?: CatalogAction[];
   news: CatalogNews[];
 }
 
@@ -254,6 +262,24 @@ export function parseCatalog(value: unknown): Catalog {
   return value as Catalog;
 }
 
+function actionText(value: unknown, limit: number): void {
+  // JSON Schema counts Unicode code points rather than UTF-16 code units.
+  if (typeof value !== 'string' || value.length > limit * 2 || [...value].length > limit) fail();
+}
+
+function validateActions(value: unknown): void {
+  if (!Array.isArray(value) || value.length > 20) fail();
+  const ids = new Set<string>();
+  for (const entry of value) {
+    const action = record(entry, ['id', 'label'], ['icon', 'group']);
+    if (typeof action.id !== 'string' || ids.has(action.id)) fail();
+    ids.add(action.id);
+    actionText(action.label, 60);
+    if (Object.hasOwn(action, 'icon')) actionText(action.icon, 32);
+    if (Object.hasOwn(action, 'group')) actionText(action.group, 40);
+  }
+}
+
 /** Validate every v4 platform before projecting or caching the wire document. */
 export function parseCatalogV4(value: unknown): CatalogV4 {
   const root = record(value, ['schemaVersion', 'apps']);
@@ -263,11 +289,12 @@ export function parseCatalogV4(value: unknown): CatalogV4 {
     const app = record(
       entry,
       ['id', 'name', 'tagline', 'description', 'tags', 'integrationLevel', 'featured', 'news', 'platforms'],
-      ['iconUrl', 'artUrl', 'links'],
+      ['iconUrl', 'artUrl', 'links', 'actions'],
     );
     if (ids.has(app.id as string)) fail();
     ids.add(app.id as string);
-    const { platforms, ...common } = app;
+    const { platforms, actions, ...common } = app;
+    if (Object.hasOwn(app, 'actions')) validateActions(actions);
     if (typeof platforms !== 'object' || platforms === null || Array.isArray(platforms)) return fail();
     const entries = Object.entries(platforms);
     if (!entries.length) fail();

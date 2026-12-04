@@ -6,6 +6,7 @@ export type LocalAppErrorCode =
   | 'nexo.local.refused'
   | 'nexo.local.notFound'
   | 'nexo.local.invalidName'
+  | 'nexo.local.invalidProtocolId'
   | 'nexo.local.dialogFailed'
   | 'nexo.local.spawnFailed'
   | 'nexo.local.invalidIcon'
@@ -20,6 +21,7 @@ export interface LocalApp {
   name: string;
   executable: string;
   icon: string | null;
+  protocolId?: string;
 }
 export interface LocalAppSelection {
   app: LocalApp;
@@ -35,6 +37,8 @@ export interface LocalAppRow {
   name: string;
   state: LocalAppState;
   origin: LocalAppOrigin;
+  /** Optional registry ID, not a local launch argument. */
+  protocolId?: string;
   /** Owned local file path; it grants no frontend filesystem access. */
   iconPath?: string;
   /** Informational only; opening still uses the opaque origin ID. */
@@ -69,11 +73,12 @@ export function pickLocalIconFile(): Promise<IconPick | null> {
 export function cancelLocalSelection(): Promise<void> {
   return invoke('local_app_cancel_selection');
 }
-export function createLocalApp(token: string, name: string, iconToken?: string): Promise<LocalAppSelection> {
-  return invoke('local_app_create', { token, name, iconToken });
+export function createLocalApp(token: string, name: string, iconToken?: string, protocolId?: string): Promise<LocalAppSelection> {
+  return invoke('local_app_create', { token, name, iconToken, ...(protocolId === undefined ? {} : { protocolId }) });
 }
-export function updateLocalApp(id: string, name: string): Promise<LocalAppSelection> {
-  return invoke('local_app_update', { id, name });
+/** Saves the editable fields. Omitting the protocol ID clears the association. */
+export function updateLocalApp(id: string, name: string, protocolId?: string): Promise<LocalAppSelection> {
+  return invoke('local_app_update', { id, name, ...(protocolId === undefined ? {} : { protocolId }) });
 }
 export function removeLocalApp(id: string): Promise<void> {
   return invoke('local_app_remove', { id });

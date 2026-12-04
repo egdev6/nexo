@@ -17,7 +17,10 @@ Implementation: #76. Protocol follow-up: #75.
     The user chooses with the pointer or the keyboard.
   - *Hold and release*: holding the shortcut opens the widget. Releasing it runs the highlighted action,
     or closes the widget when no action is highlighted.
-- **Closing**: Esc, a click outside, focus loss, running an action, or opening the widget settings.
+- **Closing**: Esc, a click outside, focus loss, opening the widget settings, or delivery of an
+  action that does not report a result. The widget shows results instead of closing automatically
+  for apps that report them. A widget action can survive the first focus loss so the app opening or
+  focusing its own window does not hide feedback. Esc and the shortcut still dismiss it.
 - **Placement**: the widget is centered on the cursor and clamped to that monitor's work area,
   DPI-aware. Its size follows the scale setting.
 - **Motion**: the center fades and scales in. The ring (guide circle and app tiles) follows after a short
@@ -31,19 +34,21 @@ Implementation: #76. Protocol follow-up: #75.
   selected app, and a gear button opens Settings › Widget.
 - **Ring**: the enabled apps, in the order they were added, as square tiles with the app icon (or its
   initial) and a status dot.
-- **Panel**: placed on the side with more room. It shows the app name and status, then its enabled
-  actions numbered 1–9, then "Open <app> · Shift Enter". It has the same translucent, blurred fill
-  as the center.
+- **Panel**: placed on the side with more room. It shows the app name, status, actions and a separate
+  Open button where available. Action icons appear where the design system has an equivalent; unknown
+  icons are omitted. Groups appear as headings without reordering actions or restarting the 1–9
+  shortcuts. The panel has the same translucent, blurred fill as the center.
 
 | State | Shown |
 | --- | --- |
 | No app enabled | "Empty widget" with a **Configure the widget** button (opens Settings › Widget). |
 | App connected | Its live `menu` items minus the disabled ones. |
 | App connected, no items | "This app offers no actions." |
-| App closed | No actions; "Open the app to see its actions." and **Open <app>**. |
-| Opening | "Opening <app>…" with progress until the app registers, then its actions. |
-| No connection after 20 s | "Could not connect to <app>." with **Retry**. |
+| App closed | Catalog or cached actions, if known, and **Open <app>** when launchable. Choosing an action both opens the app and queues the action. |
+| Opening | "Opening <app>…" until the app registers and offers the selected item enabled. The hub delivers it once, without another selection. |
+| Not delivered after 20 s | "Could not connect to <app>." with **Retry**. This includes apps that register but do not offer the selected item before the deadline. The expired request is never delivered; retry is a new request for the same item. |
 | Launch failed | "Could not open <app>." |
+| Action delivered | With `action_result`, the widget waits for the app's success or error and displays its message when provided. It reports separately if no result arrives within 10 s. Without the capability it closes after delivery. |
 | Not responding | Warning status on the tile and in the panel header. |
 
 ### Keyboard
@@ -53,8 +58,8 @@ Implementation: #76. Protocol follow-up: #75.
 | Left / Right | Previous / next app (wraps). |
 | Up / Down | Previous / next action (wraps). |
 | 1–9 | Run that action of the selected app. |
-| Enter | Run the highlighted action; on a closed app, open it. |
-| Shift+Enter | Open the selected app (`show`). |
+| Enter | Run the highlighted action, retry an expired request, or open a closed app if no action is selected. |
+| Shift+Enter | Open the selected app (`show` when connected) without running an action. |
 | Esc | Close the widget. |
 
 The ring and the list expose menu semantics (`menu` / `menuitem` and the active descendant), have a
@@ -87,34 +92,26 @@ Stored in the hub's `config.json` (version 4; additive fields with safe defaults
   and at most 64 disabled ids per app.
 
 **Apps included in Nexo** (what Settings › Widget lists): installed official catalog apps, local apps and
-connected apps, keyed by the protocol `app.id`. A catalog id is the protocol id. A local app added by hand
-keeps its own id, and nothing links it to a connected app that registers with a different id.
+connected apps. A catalog app uses its protocol `app.id`. When adding a local app or opening its Rename
+form in Settings › Local apps, you can enter its **Protocol ID** (1–128 characters, only lowercase
+`[a-z0-9-]`). The widget then uses that ID even while the app is closed, merging the local entry with a
+matching live connection. Launching the local entry still uses the saved executable. An installed catalog
+app takes precedence if it shares the ID. Leave the field blank, or clear it and save, to use the local
+app's own ID instead.
+
+**Action sources**: Settings › Widget and the widget use the live menu when connected. Otherwise they
+use the installed app's catalog v4 `actions`, if declared, then the last cached menu. An explicitly empty
+list is authoritative. Catalog actions can be toggled and run before the app has ever connected. The
+widget renders `icon` and `group` from live or catalog actions. Local apps rely on their live or cached menu.
 
 **Menu cache**: `quick-actions-menus.json` in the app config directory stores the last menu seen for each
 app (`{ version: 1, apps: { <id>: { name, items: [{ id, label }], seenAt } } }`). It is written only when
-an app's menu changes, can be rebuilt at any time, and is ignored when unreadable. It lets the user toggle
-actions of a closed app. An app that has never connected shows "Open the app once to see its actions."
+an app's menu changes, can be rebuilt at any time, and is ignored when unreadable. Only when no action
+source is available does Settings prompt you to open the app once to see its actions.
 
-### What the current protocol covers
+### Protocol integration
 
-| Need | Covered by protocol 1 | Needs #75 |
-| --- | --- | --- |
-| List an app's actions while it runs | `menu {items}` | — |
-| Run an action | `action {item_id}` | — |
-| Open or focus an app | `show` | — |
-| Know an app's actions while it is closed | No; the hub caches the last `menu` | A declared action manifest (catalog or package) |
-| Run an action on a closed app | No; the widget opens the app first | Queue-and-deliver after register, or launch arguments |
-| Action icons, groups or order hints | No | Optional item metadata |
-| Action results (success, error) | No | An acknowledgement message |
-
-## Open decisions for #75
-
-1. **Running an action on a closed app**: should the hub launch the app and deliver the action once it
-   registers (with a timeout), should the app accept it as a launch argument, or should it remain
-   open-only?
-2. **A declared action manifest**: where actions that are known without running the app should live
-   (catalog entry, app package, or the cache alone), and how they are versioned.
-3. **Action feedback**: whether the app acknowledges an `action` with a result the widget can show.
-4. **Item metadata**: optional icon, group and suggested order for menu items.
-5. **Identity of local apps**: how a local app added by hand declares the protocol id it will register
-   with, so its tile and its connection merge.
+The hub owns deferred delivery and keeps only the latest pending action for each app. It sends the
+same `action {item_id}` frame as for a live action, using the existing app launch path. Watchers in the
+widget display delivery, expiry and result events; they never send a second action when the app connects.
+See [protocol version 1](protocol.md#4-messages) for capability negotiation and item metadata.

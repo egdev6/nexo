@@ -68,6 +68,13 @@ pub struct CatalogApp {
     )]
     pub detection: Option<Detection>,
     pub news: Vec<NewsEntry>,
+    /// Present only on projected v4 apps.
+    #[serde(
+        default,
+        deserialize_with = "optional_actions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub actions: Option<Vec<CatalogAction>>,
 }
 
 /// The v4 wire document, before selecting a platform.
@@ -108,6 +115,32 @@ pub struct CatalogAppV4 {
     pub links: Option<DiscoveryLinks>,
     pub news: Vec<NewsEntry>,
     pub platforms: BTreeMap<String, PlatformEntry>,
+    #[serde(
+        default,
+        deserialize_with = "optional_actions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub actions: Option<Vec<CatalogAction>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogAction {
+    /// The exact, case-sensitive protocol menu item ID.
+    pub id: String,
+    pub label: String,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +184,7 @@ impl CatalogAppV4 {
             links: self.links.clone(),
             detection: entry.detection.clone().map(|windows| Detection { windows }),
             news: self.news.clone(),
+            actions: self.actions.clone(),
         }
     }
 }
@@ -220,6 +254,20 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+fn optional_actions<'de, D>(deserializer: D) -> Result<Option<Vec<CatalogAction>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Structs can also deserialize from positional arrays; action entries must be objects.
+    let actions = Vec::<serde_json::Map<String, serde_json::Value>>::deserialize(deserializer)?;
+    actions
+        .into_iter()
+        .map(|action| serde_json::from_value(serde_json::Value::Object(action)))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CatalogError {
     #[error("malformed catalog or missing field")]
@@ -244,6 +292,12 @@ pub enum CatalogError {
     UnknownNewsKind,
     #[error("duplicate news id")]
     DuplicateNewsId,
+    #[error("too many catalog actions")]
+    TooManyActions,
+    #[error("duplicate action id")]
+    DuplicateActionId,
+    #[error("catalog action text exceeds its length limit")]
+    ActionTextTooLong,
     #[error("required text is empty")]
     EmptyText,
     #[error("an icon or art URL is required")]
@@ -463,6 +517,9 @@ pub fn parse_catalog(input: &str) -> Result<Catalog, CatalogError> {
     if !matches!(catalog.schema_version, 1..=3) {
         return Err(CatalogError::SchemaVersion);
     }
+    if catalog.apps.iter().any(|app| app.actions.is_some()) {
+        return Err(CatalogError::Document);
+    }
     if catalog.schema_version == 1 && catalog.apps.iter().any(|app| app.detection.is_some()) {
         return Err(CatalogError::Document);
     }
@@ -553,6 +610,31 @@ fn validate_app<'a>(
     Ok(())
 }
 
+fn validate_actions(actions: &[CatalogAction]) -> Result<(), CatalogError> {
+    if actions.len() > 20 {
+        return Err(CatalogError::TooManyActions);
+    }
+    let mut ids = HashSet::new();
+    for action in actions {
+        if !ids.insert(&action.id) {
+            return Err(CatalogError::DuplicateActionId);
+        }
+        if action.label.chars().count() > 60
+            || action
+                .group
+                .as_ref()
+                .is_some_and(|group| group.chars().count() > 40)
+            || action
+                .icon
+                .as_ref()
+                .is_some_and(|icon| icon.chars().count() > 32)
+        {
+            return Err(CatalogError::ActionTextTooLong);
+        }
+    }
+    Ok(())
+}
+
 /// Decode and validate every platform entry of a v4 wire document.
 pub fn parse_catalog_v4(input: &str) -> Result<CatalogV4, CatalogError> {
     let mut value: serde_json::Value =
@@ -576,6 +658,9 @@ pub fn parse_catalog_v4(input: &str) -> Result<CatalogV4, CatalogError> {
         }
         if !app_ids.insert(&app.id) {
             return Err(CatalogError::DuplicateId);
+        }
+        if let Some(actions) = &app.actions {
+            validate_actions(actions)?;
         }
         for (key, entry) in &app.platforms {
             let Some((os, arch)) = key.split_once('-') else {

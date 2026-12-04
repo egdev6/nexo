@@ -214,7 +214,7 @@ fn cancel_or_invalid_selection_never_changes_data() {
 fn update_renames_only_the_record_and_rejects_invalid_names_and_unknown_ids() {
     let f = Fixture::new();
     f.seed();
-    let saved = update(&f.store, "manual-1", "  Renamed  ").unwrap();
+    let saved = update(&f.store, "manual-1", AppDetails::named("  Renamed  ")).unwrap();
     assert_eq!(saved.app.name, "Renamed");
     assert_eq!(saved.app.executable, "C:\\Apps\\App.EXE");
     assert_eq!(saved.app.icon.as_deref(), Some("C:\\icon.png"));
@@ -222,16 +222,92 @@ fn update_renames_only_the_record_and_rejects_invalid_names_and_unknown_ids() {
     let original = f.raw();
     for name in ["", "   ", "bad\nname"] {
         assert_eq!(
-            update(&f.store, "manual-1", name),
+            update(&f.store, "manual-1", AppDetails::named(name)),
             Err("nexo.local.invalidName".into())
         );
         assert_eq!(f.raw(), original);
     }
     assert_eq!(
-        update(&f.store, "missing", "Valid"),
+        update(&f.store, "missing", AppDetails::named("Valid")),
         Err("nexo.local.notFound".into())
     );
     assert_eq!(f.raw(), original);
+}
+
+#[test]
+fn update_sets_changes_and_clears_the_protocol_id_without_changing_other_fields() {
+    let f = Fixture::new();
+    f.seed();
+    let old = f.store.read().settings.local_apps.remove(0);
+    assert!(
+        serde_json::to_value(old)
+            .unwrap()
+            .get("protocolId")
+            .is_none()
+    );
+    for protocol_id in [Some("p"), Some("paint-v2"), None] {
+        let saved = update(
+            &f.store,
+            "manual-1",
+            AppDetails {
+                name: "Original",
+                protocol_id,
+            },
+        )
+        .unwrap();
+        let mut expected = json!({
+            "id": "manual-1", "name": "Original", "executable": "C:\\Apps\\App.EXE",
+            "icon": "C:\\icon.png"
+        });
+        if let Some(id) = protocol_id {
+            expected["protocolId"] = json!(id);
+        }
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            json!({"app": expected, "duplicate": false})
+        );
+        assert_eq!(
+            serde_json::to_value(f.store.local_settings().unwrap().local_apps).unwrap(),
+            json!([expected])
+        );
+        let rows = projection::list(
+            &f.store,
+            &crate::config::ConfigLock::default(),
+            &FakeFs::new(),
+            &[],
+            &|_| None,
+        )
+        .unwrap();
+        let rows = serde_json::to_value(rows).unwrap();
+        assert_eq!(rows[0].get("protocolId"), expected.get("protocolId"));
+        expected["metadata"] = json!({"keep": 2});
+        assert_eq!(f.json()["localApps"], json!([expected]));
+    }
+}
+
+#[test]
+fn update_rejects_invalid_protocol_ids_without_saving() {
+    let f = Fixture::new();
+    f.seed();
+    let original = f.raw();
+    let loaded = f.store.local_settings().unwrap();
+    let too_long = "x".repeat(129);
+    for id in ["", "UPPER", "a_b", "ab ", "non-ascii-é", &too_long] {
+        assert_eq!(
+            update(
+                &f.store,
+                "manual-1",
+                AppDetails {
+                    name: "Would change",
+                    protocol_id: Some(id)
+                }
+            ),
+            Err("nexo.local.invalidProtocolId".into()),
+            "{id:?}"
+        );
+        assert_eq!(f.store.local_settings().unwrap(), loaded);
+        assert_eq!(f.raw(), original);
+    }
 }
 
 #[test]

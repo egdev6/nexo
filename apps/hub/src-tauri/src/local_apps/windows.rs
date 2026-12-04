@@ -1,5 +1,5 @@
 use super::{
-    ExecutableFs, FileKind, FsError, Launcher, Picker, Selection,
+    AppDetails, ExecutableFs, FileKind, FsError, Launcher, Picker, Selection,
     icons::{self, IconFs, IconPicker, MAX_ICON_BYTES},
     selection_tokens::{ExecutableSelection, IconSelection, PendingSelections},
 };
@@ -365,6 +365,7 @@ pub(crate) async fn local_app_create(
     token: String,
     name: String,
     icon_token: Option<String>,
+    protocol_id: Option<String>,
 ) -> Result<Selection, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if window.label() != "main" {
@@ -378,7 +379,10 @@ pub(crate) async fn local_app_create(
                 store,
                 &fs,
                 &token,
-                &name,
+                AppDetails {
+                    name: &name,
+                    protocol_id: protocol_id.as_deref(),
+                },
                 icon_token.as_deref(),
                 Instant::now(),
             )
@@ -394,9 +398,19 @@ pub(crate) async fn local_app_update(
     window: WebviewWindow,
     id: String,
     name: String,
+    protocol_id: Option<String>,
 ) -> Result<Selection, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::config::with_locked_store(&app, &window, |store| super::update(store, &id, &name))
+        crate::config::with_locked_store(&app, &window, |store| {
+            super::update(
+                store,
+                &id,
+                AppDetails {
+                    name: &name,
+                    protocol_id: protocol_id.as_deref(),
+                },
+            )
+        })
     })
     .await
     .map_err(|_| "nexo.local.refused".to_string())?

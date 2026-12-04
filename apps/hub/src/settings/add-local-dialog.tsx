@@ -29,6 +29,7 @@ export function AddLocalDialog({ accent, disabled, errorKey, onAdded }: Props) {
   const [executable, setExecutable] = useState<ExecutablePick | null>(null);
   const [icon, setIcon] = useState<IconPick | null>(null);
   const [name, setName] = useState('');
+  const [protocolId, setProtocolId] = useState('');
   const [exeError, setExeError] = useState<MessageKey | null>(null);
   const [iconError, setIconError] = useState<MessageKey | null>(null);
   const [saveError, setSaveError] = useState<MessageKey | null>(null);
@@ -60,6 +61,7 @@ export function AddLocalDialog({ accent, disabled, errorKey, onAdded }: Props) {
     setOpen(false);
     setExecutable(null);
     setName('');
+    setProtocolId('');
     setIcon(null);
     setExeError(null);
     setIconError(null);
@@ -133,7 +135,7 @@ export function AddLocalDialog({ accent, disabled, errorKey, onAdded }: Props) {
     if (!executable || !name.trim()) return;
     await run(async () => {
       try {
-        const result = await createLocalApp(executable.token, name, icon?.token);
+        const result = await createLocalApp(executable.token, name, icon?.token, protocolId || undefined);
         busyRef.current = false;
         close();
         await onAdded(result);
@@ -142,9 +144,11 @@ export function AddLocalDialog({ accent, disabled, errorKey, onAdded }: Props) {
           const key = errorKey(error);
           if (key === 'localApps.errorMissing' || key === 'localApps.errorNotExecutable' || key === 'localApps.errorRefused') setExeError(key);
           else setSaveError(key);
-          // A create attempt may have consumed the native tokens; require re-selection.
-          setExecutable(null);
-          setIcon(null);
+          // Native protocol ID validation happens before consuming either token.
+          if (key !== 'localApps.errorInvalidProtocolId') {
+            setExecutable(null);
+            setIcon(null);
+          }
         }
       }
     });
@@ -204,6 +208,19 @@ export function AddLocalDialog({ accent, disabled, errorKey, onAdded }: Props) {
             </div>
             <Field className="local-app-field" label={t(locale, 'settingsLocal.name')} hint={t(locale, 'settingsLocal.nameHint')}>
               <Input required value={name} disabled={busy} onChange={(event) => setName(event.currentTarget.value)} />
+            </Field>
+            <Field label={t(locale, 'settingsLocal.protocolId')} hint={t(locale, 'settingsLocal.protocolIdHint')}>
+              <Input
+                value={protocolId}
+                disabled={busy}
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={saveError === 'localApps.errorInvalidProtocolId' || undefined}
+                onChange={(event) => {
+                  setProtocolId(event.currentTarget.value);
+                  if (saveError === 'localApps.errorInvalidProtocolId') setSaveError(null);
+                }}
+              />
             </Field>
             {/* biome-ignore lint/a11y/useSemanticElements: A fieldset would add browser border and spacing to this styled icon group. */}
             <div className="local-app-field" role="group" aria-label={t(locale, 'settingsLocal.iconLabel')}>

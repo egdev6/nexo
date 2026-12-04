@@ -113,10 +113,15 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }));
   native.isTauri.mockReturnValue(true);
-  native.invoke.mockImplementation(async (command: string, args?: { generation: number }) => {
+  native.invoke.mockImplementation(async (command: string, args?: { generation?: number; id?: string; itemId?: string; requestId?: string }) => {
     if (command === 'quick_actions_apps') return available ?? apps.map(include);
     if (command === 'backdrop_available') return nativeBackdrop;
     if (command === 'set_surface_clip') return pendingBackdrop ?? backdropApplied;
+    if (command === 'run_quick_action' && args?.generation !== undefined) {
+      const { id, itemId, requestId } = args;
+      const expectsResult = apps.find(({ app }) => app.id === id)?.capabilities.includes('action_result') ?? false;
+      queueMicrotask(() => sessions.get('quick-actions-delivered')?.({ payload: { id, itemId, requestId, expectsResult } }));
+    }
     if (command === 'request_close_quick_actions' || command === 'open_quick_actions_settings') {
       sessions.get('quick-actions-closing')?.({ payload: { generation: args?.generation ?? generation } });
     }
@@ -223,9 +228,15 @@ const commands = () => invocations().filter(([command]) => command !== 'quick_ac
 const closeRequest = () => ['request_close_quick_actions', { generation }];
 const hide = () => ['hide_quick_actions', { generation }];
 const launchCadencia = ['launch_quick_actions_app', { id: 'cadencia' }];
-function activation(app: RegistryApp, itemId: string) {
-  const args = { id: app.app.id, generation: app.generation, menuRevision: app.menu_revision, itemId };
-  return ['activate_connected_menu_item', args];
+const queuedRequest = (sequence = 1) => ({ id: 'cadencia', itemId: 'cached', requestId: `${generation}:${sequence}` });
+
+function actionEvent(name: string, payload: object) {
+  act(() => sessions.get(name)?.({ payload }));
+}
+
+function activation(app: RegistryApp, itemId: string, opening = generation) {
+  const args = { id: app.app.id, generation: app.generation, menuRevision: app.menu_revision, itemId, requestId: `${opening}:1` };
+  return ['run_quick_action', args];
 }
 
 async function expectHiddenAfter(command?: unknown[]) {
@@ -234,8 +245,8 @@ async function expectHiddenAfter(command?: unknown[]) {
   expect(screen.queryByRole('menu', { name: 'Acciones rápidas de Nexo' })).toBeNull();
 }
 
-async function closedWidget() {
-  available = [cadencia];
+async function closedWidget(withActions = true) {
+  available = [withActions ? cadencia : { ...cadencia, actions: null }];
   await widget({ apps: [setting('cadencia', ['draft']), setting('recado')] });
 }
 
@@ -627,7 +638,7 @@ it.each(['Escape', 'outside click'])('hides without running a selected item on %
 });
 
 it.each(['tile', 'button', 'Enter'])('opens a closed app with %s and shows filtered live actions when it connects', async (gesture) => {
-  await closedWidget();
+  await closedWidget(false);
   expect(tileLabels()).toEqual(['Cadencia, Cerrada']);
   expect(screen.getByRole('heading', { name: 'Cadencia' })).toBeTruthy();
   expect(screen.getByText('Cerrada')).toBeTruthy();
@@ -664,7 +675,7 @@ it.each(['tile', 'button', 'Enter'])('opens a closed app with %s and shows filte
 });
 
 it('times out at 20 seconds and retry launches the same app again', async () => {
-  await closedWidget();
+  await closedWidget(false);
   vi.useFakeTimers();
   fireEvent.click(screen.getByRole('button', { name: 'Abrir Cadencia' }));
   act(() => vi.advanceTimersByTime(19_999));
@@ -686,7 +697,7 @@ it('times out at 20 seconds and retry launches the same app again', async () => 
 });
 
 it('reports a launch error without displaying actions or hiding the widget', async () => {
-  await closedWidget();
+  await closedWidget(false);
   native.invoke.mockRejectedValueOnce('nexo.quickActions.launchFailed');
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Abrir Cadencia' }));
@@ -696,6 +707,84 @@ it('reports a launch error without displaying actions or hiding the widget', asy
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.queryByRole('menu', { name: 'Acciones de Cadencia' })).toBeNull();
   expect(commands()).toEqual([launchCadencia]);
+});
+
+it.each([
+  [true, 'Acción completada.', 'Calendario actualizado'],
+  [false, 'No se pudo completar la acción.', 'El calendario está ocupado'],
+] as const)('shows a queued action result (%s) without re-sending on connection', async (ok, title, message) => {
+  await closedWidget();
+  fireEvent.click(actions('Cadencia').getByRole('menuitem', { name: 'Acción recordada' }));
+  const request = queuedRequest();
+  expect(commands()).toEqual([['run_quick_action', request]]);
+  expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
+  const connected = { ...connectedCadencia, capabilities: ['menu', 'action_result'] };
+  await act(async () => publish?.({ revision: 2, apps: [connected] }));
+  expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
+  expect(commands()).toEqual([['run_quick_action', request]]);
+  actionEvent('quick-actions-delivered', { ...request, expectsResult: true });
+  actionEvent('quick-actions-result', { ...request, requestId: 'earlier-request', ok: false, message: 'Resultado anterior' });
+  expect(screen.queryByText('Resultado anterior')).toBeNull();
+  actionEvent('quick-actions-result', { ...request, ok, message });
+  expect(screen.getByText(title)).toBeTruthy();
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(commands()).toEqual([['run_quick_action', request]]);
+});
+
+it('closes a legacy queued action after delivery, not merely after registration', async () => {
+  await closedWidget();
+  press('1');
+  const command = ['run_quick_action', queuedRequest()];
+  expect(commands()).toEqual([command]);
+  await act(async () => publish?.({ revision: 2, apps: [connectedCadencia] }));
+  expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
+  expect(commands()).toEqual([command]);
+  actionEvent('quick-actions-delivered', { ...queuedRequest(), expectsResult: false });
+  await expectHiddenAfter(command);
+});
+
+it('retries the same queued action after native expiry, even if the app registered without that item', async () => {
+  await closedWidget();
+  press('1');
+  const first = queuedRequest();
+  expect(commands()).toEqual([['run_quick_action', first]]);
+  await act(async () => publish?.({ revision: 2, apps: [connectedCadencia] }));
+  actionEvent('quick-actions-pending-expired', first);
+  expect(screen.getByRole('alert').textContent).toBe('No se pudo conectar con Cadencia.');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  await act(async () => publish?.({ revision: 3, apps: [] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+  expect(commands()).toEqual([
+    ['run_quick_action', first],
+    ['run_quick_action', queuedRequest(2)],
+  ]);
+  expect(screen.getByRole('progressbar', { name: 'Abriendo Cadencia…' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  actionEvent('quick-actions-pending-expired', first);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each(['live', 'catalog'] as const)('renders %s action metadata without changing row order or numbering', async (source) => {
+  const rows = [
+    { id: 'one', label: 'Reproducir', enabled: true, icon: 'play', group: 'Control' },
+    { id: 'two', label: 'Guardar idea', enabled: true, icon: 'idea', group: 'Notas' },
+    { id: 'three', label: 'Detener', enabled: true, icon: 'future', group: 'Control' },
+  ];
+  apps = source === 'live' ? [{ ...antena, menu: rows }] : [];
+  available = source === 'catalog' ? [{ ...cadencia, actions: rows }] : undefined;
+  const id = source === 'live' ? 'antena' : 'cadencia';
+  await widget({ apps: [setting(id)] });
+  const panel = actions(source === 'live' ? 'Antena' : 'Cadencia');
+  expect(panel.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['Control', 'Notas', 'Control']);
+  const buttons = panel.getAllByRole('menuitem');
+  expect(buttons.map((row) => row.getAttribute('aria-label'))).toEqual(['Reproducir', 'Guardar idea', 'Detener']);
+  expect(buttons.map((row) => row.getAttribute('aria-keyshortcuts'))).toEqual(['1', '2', '3']);
+  expect(buttons.map((row) => !!row.querySelector('svg[aria-hidden="true"]'))).toEqual([true, true, false]);
+  press('ArrowDown');
+  press('ArrowDown');
+  expect(buttons[1].getAttribute('aria-current')).toBe('true');
+  expect(commands()).toEqual([]);
 });
 
 it.each(['Configurar el widget', 'Ajustes del widget'])('opens widget settings from %s with no apps enabled', async (button) => {
@@ -805,12 +894,14 @@ it('does not close a new opening when a previous activation finishes', async () 
     finish = resolve;
   });
   await widget();
+  const previous = generation;
   native.invoke.mockReturnValueOnce(pending);
   press('1');
   await opened();
   await act(async () => finish(null));
+  actionEvent('quick-actions-delivered', { id: 'antena', itemId: 'live', requestId: `${previous}:1`, expectsResult: false });
   expect(wheel()).toBeTruthy();
-  expect(commands()).toEqual([activation(antena, 'live')]);
+  expect(commands()).toEqual([activation(antena, 'live', previous)]);
 });
 
 it('clears the highlighted action when its registry revision changes and ignores older snapshots', async () => {
