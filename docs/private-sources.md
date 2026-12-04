@@ -1,0 +1,350 @@
+# Private signed catalog sources
+
+> Status: **proposed design** (issue #120); D1, D3 and D6 are decided, the other decisions in §9 are open for review.
+> Nothing here is implemented and the official catalog ([catalog.md](catalog.md)) does not change.
+> Implementation: #121 (hub), #122 (signing tool, first private catalog), #123 (token for private repositories).
+
+A *private source* is a catalog the user adds on purpose, from an HTTPS URL or a local file, so that apps that
+cannot go in the official catalog (the maintainer's own, such as Cadencia and Criterio) appear in Nexo with their
+news and actions. It is a schema v5 document signed by its owner with a minisign key in the Tauri format; the user
+pins the public key when adding the source. Trust comes from that key, never from the host. This phase lists the
+apps, detects whether they are installed, opens them, shows their news and gives the widget their actions; it does
+not install or update them (#123). Out of scope: confidentiality, revocation lists, several keys per source.
+
+`S1` to `S9` are the requirements of #120 (`odd/tasks/120-private-sources.md`). Code references are relative to
+`apps/hub/src-tauri/src/` (`native/`), `apps/hub/src/` (`web/`) and `crates/nexo-catalog/` (`crate/`) at commit
+`6e3b925` (Nexo 0.4.1). What could not be verified is marked *(not verified)* and listed at the end.
+
+## 1. Format and private profile (S2, S4, S6)
+
+A private source serves `catalog.json` and, next to it, `catalog.json.sig` (§2). `catalog.json` is a schema v5
+document with a *private profile*; the official v5 contract is not relaxed, because private documents use their own
+parser. The example is fictional and has no install fields, the recommended shape for this phase.
+
+```json
+{
+  "schemaVersion": 5,
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "apps": [{
+    "id": "example-app", "name": "Example App", "tagline": "A private app", "tags": [],
+    "description": "Listed, detected and opened by Nexo.", "integrationLevel": "full",
+    "iconUrl": "https://example.com/nexo/example-app.png", "featured": false, "news": [],
+    "actions": [{ "id": "new-capture", "label": "New capture" }],
+    "platforms": { "windows-x86_64": { "version": "1.0.0", "releasedAt": "2026-11-20T08:00:00Z",
+      "detection": { "displayName": "Example App", "publisher": "Example Publisher",
+                     "executableRelativePath": "example-app.exe" } } }
+  }]
+}
+```
+
+| Part | Official v5 | Private profile |
+| --- | --- | --- |
+| Top level | `schemaVersion`, `apps` | Also a required `generatedAt` (§3) |
+| `installerUrl`, `latestJsonUrl`, `updaterPublicKey` | The two URLs are required and must be egdev6 GitHub release assets (`crate/src/lib.rs:441-484`, applied at `:641-642`); the key is optional with a strict shape (`:486-513`) | All optional, checked as below |
+| App `id` | `[a-z0-9-]+` (`crate/src/lib.rs:403-408`) | Same, at most 128 characters so a local app can link to it (`native/config.rs:15,50`) |
+
+Everything else is identical and runs through the same helpers. `detection` lets an app be recognized as installed and
+opened without install fields, so a Windows entry should carry one ([catalog.md](catalog.md) explains the matching).
+
+**Install fields.** Nothing consumes them in this phase and the egdev6 release-URL rule does not apply: private
+artifacts are not egdev6 releases and may need a token (#123). When present, the two URLs get the existing `check_url`
+(HTTPS, no credentials, controls or bad escapes, `crate/src/lib.rs:410-439`), no query or fragment and at most 2048 bytes
+(D4), and the key keeps its shape check; host, owner and asset name are left to #123, so catalogs published now stay
+valid. Install and update stay off by
+construction: the installer's catalog comes only from the two official feeds (`native/install_feed.rs:13,15,66-72,183-199`)
+and the UI offers Install and Update only for `source === 'official'` apps (`web/catalog/index.tsx:88,161`,
+`web/catalog/install/use-installs.ts:122`).
+
+**Parsing.** `nexo-catalog` gets `parse_private_catalog_v5` with its own wire types; the official parsers do not change
+(`crate/src/lib.rs:803-867`). `CatalogV5` rejects unknown fields (`crate/src/lib.rs:128-129`), so a private document
+fails the official parser on `generatedAt` and an official one has none. Neither passes for the other, and a private
+document never enters the official cache: `write_cache` validates with `parse_catalog_document`
+(`native/catalog_cache.rs:23-24`).
+
+**Limits** reuse the installer's: 2 MiB for `catalog.json` (`native/install_feed.rs:16`), 16 KiB for the `.sig` and the
+key (`native/install_download.rs:9`), 8 s per fetch with no redirects and the final URL equal to the requested one
+(`native/install_feed.rs:18,152-157`, `native/install_http.rs:21`). Labels of 1 to 60 characters and at most 8 sources
+are proposals (D5).
+
+## 2. Signature and key pinning (S3)
+
+The signature is `catalog.json.sig`, a sibling of the catalog (its URL plus `.sig`, or the same folder and file name
+plus `.sig`), as the Tauri signer writes it: base64 of a minisign signature, prehashed (`ED`) only; legacy (`Ed`) is
+rejected (`native/install_signature.rs:18,58-61`). The key is a Tauri updater public key (`plugins.updater.pubkey`,
+`apps/hub/src-tauri/tauri.conf.json:52`) with the same shape check as `updaterPublicKey`. Verification reuses the
+function that already verifies installers, with no new crypto and no new dependency:
+`install_signature::verify_reader(Some(pinned_key), signature, &mut Cursor::new(catalog_bytes))`
+(`native/install_signature.rs:25-29`).
+
+| Step | Check | Failure ends in state (§7) |
+| --- | --- | --- |
+| 1 | Fetch both files within the limits | No usable response: *Offline* or *Unreachable*; answered but no `.sig`: *Invalid signature* |
+| 2 | The key id in the signature equals the pinned key's id | *Key changed* |
+| 3 | `verify_reader` succeeds | *Invalid signature* |
+| 4 | Parse the same bytes with the private profile | *Invalid catalog* |
+| 5 | Freshness (§3) | *Older catalog rejected* or *Invalid catalog* |
+| 6 | Replace the cached copy atomically (§5) | A write error is reported; the previous copy stays |
+
+Nothing is parsed before step 3 succeeds, the verified buffer is then parsed and cached verbatim, and a missing
+signature is never a reason to accept the document. Step 2 exists because `verify_reader` reports another key's
+signature and a tampered document identically (`native/install_signature_tests.rs:51-61`) and `minisign-verify` 0.3.0
+exposes no key id (`src/lib.rs:221-284`). Comparing the 8 id bytes of the two decoded records is not crypto and leaves
+`install_signature.rs` and the installer's error mapping untouched (`native/install_service.rs:720-726`).
+
+**Pinning.** The user pastes the key or loads a `.pub` file chosen in a native dialog; the webview only gets an opaque
+token, as for local apps (`native/local_apps/selection_tokens.rs:1-9`), never a path. Nexo stores the canonical key
+string and shows its key id for confirmation: the 8-byte id of the key record as 16 upper-case hex digits in the order
+minisign prints them (`A49EF4746FA6E6D7` for `apps/hub/src-tauri/tests/fixtures/tauri-test.pub`), never read from the
+untrusted comment. An id is a label, not a fingerprint (minisign ids are random *(format property, not verified here)*), so the
+preview also offers the full key text and trust rests on how the user got the key out of band (D9).
+
+**Rotation.** The owner generates a new pair, publishes the new public key and id *out of band* (never next to the
+catalog on the same host: whoever controls the host could swap both) and re-signs the current catalog with a later
+`generatedAt`. A Nexo still pinned to the old key shows *Key changed* (§7) and neither parses nor uses the new document.
+**Review new key** fetches and verifies with a key the user supplies and shows the preview with both key ids;
+confirming replaces the pinned key and the cached copy together, and cancelling or any failure changes nothing. Nexo
+never adopts a key on its own. There is no revocation list: if a key leaks, the owner says so out of band and users
+remove the source or re-pin. Not covered: a leaked key, and an indefinite replay of the current catalog (no expiry in v1).
+A signed catalog can still list a bad app, but this phase only lists, detects and opens it, and opening runs only an
+executable resolved through the app's registry detection hint, as for official apps (`native/apps.rs:328-352`).
+
+## 3. Freshness (S8)
+
+`generatedAt` is a required top-level field of the private profile, inside the signed bytes and written by the signing
+tool (#122). It is UTC with whole seconds, `YYYY-MM-DDTHH:MM:SSZ`, a subset of what `check_date` accepts
+(`crate/src/lib.rs:515-552`) so that ordering is unambiguous. It lives in the document, not in the minisign trusted
+comment (D2): the comment is authenticated too (`minisign-verify` 0.3.0 `src/lib.rs:334-346`), but `verify_reader`
+returns `()` (`native/install_signature.rs:25-29`), so reading it would change the installer's verifier.
+
+1. **First load** (no valid cached copy: never loaded, cache lost, or source removed and added again) accepts any valid
+   `generatedAt`; adding a source needs a verified load that the user reviewed.
+2. **Later loads** accept a `generatedAt` equal to or later than the cached copy's (equal, so a refresh is
+   idempotent); an earlier one is *Older catalog rejected*. A re-pin follows the same rule.
+3. **Future guard.** More than 24 hours ahead of the local clock is an invalid catalog; otherwise one mistaken
+   far-future date would make every later catalog look old.
+4. **Reference.** The `generatedAt` of the cached copy, re-verified when read; there is no separate counter. A lost
+   cache means a first load, a limit accepted because whoever can delete the cache can already edit the pinned key. If
+   the reference is wrong, remove the source and add it again (D10).
+
+## 4. Images (S9)
+
+After a document is verified and accepted (a rejected one, or the add preview, triggers no request), native code
+downloads the `iconUrl` and `artUrl` of every app not ignored as a duplicate (§6), validates them and serves each as a
+data URL on demand (`private_app_image`), the pattern of `local_app_icon` (`web/local-apps/index.ts:94`).
+
+| Aspect | Rule |
+| --- | --- |
+| Transport | The hub's HTTPS client: HTTPS only, no redirects (`native/install_http.rs:20-21`), no credentials; 8 s per image, at most 4 at once; the URL names a DNS host, not an IP literal or `localhost` (D4, D5) |
+| Type | From the first bytes, never `Content-Type`: PNG (chunk walk as `valid_png`, `native/local_apps/icons.rs:97`), JPEG, WebP. SVG and anything else is rejected: it can carry script and external references |
+| Size | Icon: 512 KiB and 512 by 512 px, as local icons (`native/local_apps/icons.rs:7,145`). Art: 1 MiB and 2048 by 2048 px. 16 MiB per source (D5). Dimensions come from the header; nothing is decoded |
+| Cache | Per source and app (§5), removed with the source; downloaded again only if the URL changed or the file is missing. One bad image never fails the source: the app shows its initial (`web/catalog/index.tsx:36-38`) |
+| CSP | Unchanged: `img-src` already allows `data:` and the webview never fetches these URLs (`apps/hub/src-tauri/tauri.conf.json:47`) |
+
+#121 must change two existing behaviors. Cards and the news popup build the banner from the app id,
+`https://egdev6.github.io/nexo-catalog/banners/<id>.webp` (`web/catalog/index.tsx:17-19,24`, `web/news/index.tsx:17`),
+and `artUrl` is never rendered (`web/catalog/mapping.ts:26`): a private id would request a banner that does not exist
+from the official host and leak the id, so private apps use the art data URL. And the widget accepts `data:` icons only
+for local apps (`web/quick-actions/use-quick-actions.ts:96-103`).
+
+## 5. Data model and commands
+
+**`privateSources` in `config.json` (D1).** Private sources are entries of a new top-level array next to `sources`; the
+array implies the kind, so entries carry none. Config stays at version 4 and `sources` still holds only the official
+entry, so `Source`, `sanitize_sources` (which drops any other `kind`, `native/config.rs:260-281`) and the webview's
+`CatalogSource` are untouched. An entry that fails validation on load is ignored, not repaired.
+
+| Field | Rule |
+| --- | --- |
+| `id` | Generated by Nexo, `private-` plus the lowest unused positive integer; never from the user or the network, because it names the cache directory |
+| `label` | The user's text, trimmed, 1 to 60 characters, shown as plain text |
+| `location` | `{ "type": "url", "value": … }`: HTTPS, no credentials, query or fragment, at most 2048 bytes; or `{ "type": "file", "value": … }`: an absolute path chosen in the native dialog, under the local-file policy (D8). Unique across sources |
+| `publicKey`, `keyId` | The canonical key (§2), validated again on load; `keyId` is derived from it for display and recomputed, never trusted |
+| `addedAt` | RFC 3339 UTC set on confirm; informational, because precedence is array order (§6) |
+
+- **No generic save can touch it.** It is not a field of `Settings`, `Patch` rejects unknown fields
+  (`native/config.rs:131-132`) and `patch_with` re-inserts only the keys of `Settings` (`native/config.rs:501-535`). Only
+  dedicated `Store` methods read and write the raw array, built on `patch_with` like `mutate_local_apps`
+  (`native/config.rs:543-557`); the `sourceSelectionRequired` guard (`native/config.rs:437-448`) keeps protecting `sources`.
+- **Older Nexo keeps it.** An unknown top-level key survives a save (`native/config_tests.rs:1132`; `config.rs` is
+  identical in the v0.4.0 tag and has the same loop in v0.3.0, read but not tested) and the version stays 4, because
+  raising it would make older versions refuse to save (`native/config.rs:403`). They just do not show the sources.
+
+**Cache.** Each source has `private-sources/<id>/cache.json` and an `images/` directory under the app data directory;
+the official `catalog-v4.json` is untouched (`native/catalog_cache.rs:10`). `cache.json` holds the verbatim catalog, its
+signature and `verifiedAt`, replaced as one atomic rename like the official file (`native/catalog_cache.rs:23-48`) and
+verified again against the pinned key on every read; a copy that does not verify counts as never loaded. Adding writes
+the cache first, removing deletes the entry first, and directories without an entry are deleted at start.
+
+**Commands** (names are proposals). All are main-window only: custom commands sit outside Tauri capabilities
+(`native/quick_actions.rs:224`), unlisted ones are denied to the widget window (`native/quick_actions.rs:196-216`), and
+each checks the window label as `config::store` does (`native/config.rs:690-693`). Previews and file selections live
+natively under opaque tokens with a 10-minute lifetime, as for local apps (`native/local_apps/selection_tokens.rs:9`).
+
+| Command | Effect |
+| --- | --- |
+| `private_source_pick_file` | Native dialog for a catalog file or a `.pub` file; returns a token and the file name |
+| `private_source_check` | Fetches, verifies, parses and evaluates precedence for a location and key (or an existing source, to re-pin); stores nothing; returns a preview token |
+| `private_source_confirm` | Turns a preview and a label into a stored source or a key replacement (cache first, then entry) and starts the image downloads |
+| `private_source_list`, `_refresh`, `_remove` | Rows with state and warnings; check one or all sources; delete the entry and its directory |
+| `private_catalog_apps`, `private_app_image` | The effective private apps, deduplicated (§6) and projected; one validated image as a data URL |
+
+The webview never supplies a path, a cache path, a source id or raw catalog or signature bytes; native code does all
+fetching, verification, parsing, caching and image validation, and emits `private-sources-changed` when a refresh ends.
+
+## 6. Identity and precedence (S7)
+
+An app's identity is its bare `id`, the protocol app id, which the product already keys on (widget merge
+`native/quick_actions_apps.rs:92-121`, installer `select(id)` `native/install_feed.rs:66-72`, a local app's Protocol ID).
+
+- **Order and winner.** The official catalog first, then `privateSources` in array order, which is the order added.
+  The first occurrence of an id wins; the later entry is ignored whole (no merged fields, news, actions or images) and
+  reported as a warning on the **losing** source ("*id* is ignored: already provided by *Official catalog* or
+  *label*"), in the add preview and in the source's row. It is evaluated at every load and never stored, so it follows
+  the data: a private entry starts losing when the official catalog adds its id and returns when it drops it.
+- **Native lookups stay unambiguous** because read-only paths (detection, open, close, duplicate candidates, the
+  widget's catalog list) read one **effective catalog**, official plus private and deduplicated by these rules, instead
+  of only the official cache through `official_catalog()` (`native/apps.rs:93-98`, called from `:102,147,184,239,412`).
+  Each id occurs once, so the commands keep their bare-id signatures, and detection over the merged list keeps the
+  shared-match rule (`native/apps.rs:541-556`). Install and update do not use it: `FreshCatalog` stays official-only,
+  #123 will select by source id and app id, and a bare id keeps meaning official.
+- **Local apps** link to a private app by Protocol ID exactly as to an official one: connection and cached menu merge
+  by id, and an installed catalog entry wins over a local one with the same id (`native/quick_actions_apps.rs:99-121`).
+
+## 7. States and Settings flows (S5)
+
+**States (D3, decided).** A document that fails any check is **ignored** and the **last verified copy keeps serving**,
+with a warning on the source until it is resolved; only **Remove** deletes the copy. In every state except *Verified*
+the apps come from it (none for *Unreachable*: there is no copy). A source's state never affects the official catalog
+or another source. The first failing check of §2 decides it:
+
+| State | When | Settings shows on the source | Nexo does |
+| --- | --- | --- | --- |
+| **Verified** | All checks pass | "Signature verified" and the catalog date | Replaces the cached copy atomically; fetches missing images |
+| **Offline** | `catalog.json` cannot be read (network, timeout, HTTP error, redirect, over the limit, file missing) or the `.sig` request gets no answer, and a verified copy exists | "Can't reach the source. Showing the copy from *date*" | Writes nothing; retries at the next refresh |
+| **Unreachable** | The same, with no verified copy (after cache loss; adding needs a verified load) | "Can't load this source yet"; no apps | Writes nothing; same retries |
+| **Key changed** | Both files arrived, but the key id in the signature differs from the pinned one | "Signed with a different key", both ids | Discards the new bytes unparsed; never adopts the key; offers **Review new key** |
+| **Invalid signature** | Both files arrived with the pinned key id and verification fails, or the `.sig` is missing, malformed or legacy | "The signature doesn't match the pinned key; the new catalog was ignored" | Discards the new bytes unparsed; a pair caught mid-publish heals at the next check |
+| **Invalid catalog** | The signature is valid but the document breaks the private profile, or `generatedAt` is over 24 h ahead | "The signed catalog has errors" and the first error | Discards it; the owner fixes and re-signs |
+| **Older catalog rejected** | Signature and document valid, but `generatedAt` is earlier than the cached copy's | "Older catalog (*date*) than the one in use (*date*) ignored" | Discards it; heals when the host catches up |
+
+The warning stays while the condition lasts: it clears when a later check verifies the source, or when the user resolves
+it with **Review new key** or **Remove**. "Until reviewed" means that; there is no dismiss action. The catalog view
+shows one notice, opening Settings › Sources, when a source is *Key changed*, *Invalid signature*, *Invalid catalog* or
+*Unreachable*; *Offline* and *Older catalog rejected* appear only in Settings. Sources refresh at the official
+catalog's moments (view start, **Retry**, flyout open more than 5 minutes after the last success,
+`web/App.tsx:670-675,1238,1290-1296`) and on **Check again**, in parallel and never delaying the official load; there is
+no timer. Only *Verified* sources feed the automatic Novedades popup, as that popup is skipped while the official
+catalog is stale (`web/App.tsx:921`).
+
+**Where in Settings (D6, decided).** A new **Sources** tab (*Fuentes*) after Local apps; today there are five: General,
+Appearance, Widget, Local apps and About (`web/settings/index.tsx:56-58,355-372`). General holds quick switches and
+Local apps is for executables picked on this PC; an add, preview and remove list with trust prompts fits neither. The
+tab lists the official catalog as a read-only first row, then the private sources. **#121 must check that six tabs fit
+the 600 px window** (`apps/hub/src-tauri/tauri.conf.json:18`); that was not verified.
+
+**Add** (**Add private source**):
+
+1. *Where and which key?* A web address (HTTPS, no credentials, query or fragment) or a file chosen in a native dialog
+   with its `.sig` next to it, plus the public key, pasted or from a `.pub` file; the key id shows as soon as it parses,
+   to compare with what the owner published.
+2. **Check source.** Native fetches both files, verifies, parses and evaluates precedence, with progress and cancel (at
+   most 8 s); nothing is stored. Errors are specific, such as another key (both ids shown) or the first catalog error.
+3. *Preview*, with no images yet: a required label, the location, the key id (large, with **Show full key**), the catalog
+   date, the apps (name, id, version) and the warnings (duplicates ignored with the winner named, apps with no entry for
+   this OS, install fields present but unused). **Add source** writes the cache and the entry, downloads images in the
+   background and shows *Verified*; **Cancel** stores nothing.
+
+**Review and remove.** A row expands to location, key id and full key, date, last check, warnings and apps, with **Check
+again**, **Remove**, **Review new key** (*Key changed*) and **Details** (*Invalid signature*, *Invalid catalog*).
+**Review new key** runs the check against the existing source and shows the preview with both key ids; **Replace key**
+swaps key and cache together. **Remove** confirms first ("Remove *label*? Its apps disappear from Nexo. Apps installed
+on this PC are not affected."), deletes the entry and its directory, and the apps leave the catalog, Mis apps and the
+widget; widget choices stay stored (`web/quick-actions/use-quick-actions.ts:108-110`) and local apps linked by Protocol
+ID keep working.
+
+## 8. Hosting
+
+The signature gives integrity, not confidentiality: anyone who can fetch the files can read them. The same signed pair
+works in both options, so the file tested locally is the file uploaded.
+
+- **Unlisted HTTPS URL** for the real catalog: every PC picks up changes at its next refresh. Both files in one folder,
+  served directly (no redirects). **Local file** to author and test the pair, or for one machine: both files in one
+  folder on a fixed disk (D8); images still need HTTPS URLs (D7).
+- Never put credentials, tokens or signed query strings in a URL: they are stored in `config.json`, shown in Settings and
+  end up in logs, so Nexo rejects them in locations.
+- In this phase leave `installerUrl`, `latestJsonUrl`, `updaterPublicKey` and `links.github` out: nothing reads them and
+  anyone with the URL could read private repository URLs. Publish both files together, keep the secret key out of
+  repositories and CI logs, protect it with a password and publish the public key and id out of band.
+
+## 9. Decisions and hand-offs
+
+**Decided in the review of #120:** **D1**, a sibling `privateSources` array (§5); **D3**, ignore a failing document and
+keep serving the last verified copy with a warning (§7); **D6**, a Sources tab, its fit in 600 px checked in #121 (§7).
+
+**Proposed, to confirm in review:**
+
+| # | Proposal | Alternative, and why confirm |
+| --- | --- | --- |
+| D2 | `generatedAt` in the signed document, UTC with whole seconds (§3) | The trusted comment: authenticated, but `verify_reader` does not expose it |
+| D4 | No query or fragment in install URLs; URLs up to 2048 bytes; image URLs name a DNS host (a name that resolves to a private address is not stopped); `generatedAt` at most 24 h ahead | Other bounds. Tightening later would invalidate published catalogs; relaxing is free |
+| D5 | The numeric limits of §1 and §4 | Estimates until real catalogs exist |
+| D7 | Keep "at least one of `iconUrl` and `artUrl`" | Make both optional (the app shows its initial); with the rule, even a file source needs one public HTTPS image per app |
+| D8 | File sources follow the local-file policy: fixed disk, no links, no UNC (`native/local_apps/icons.rs:23-24`) | Allow network shares |
+| D9 | Confirm the key by minisign id plus full key text (§2) | Add a fingerprint derived from the key bytes (a hash crate as a direct dependency; `sha2` is already in `Cargo.lock`) |
+| D10 | *Invalid catalog* as a seventh state; a wrong freshness reference is fixed by remove and add | An "accept this older version" action: a security override that needs its own design |
+
+### #121: hub
+
+- **Core**: the `nexo-catalog` private parser, projection, schema and fixtures, splitting `validate_app`
+  (`crate/src/lib.rs:635-705`) without changing what the official parser accepts and with every official test unchanged
+  (`check_updater_key` and `check_date` are private today, `crate/src/lib.rs:486,515`). In native code, platform-neutral
+  except the file dialog (`native/lib.rs:801`): a bounded fetch factored out of `NativeFeed::download`
+  (`native/install_feed.rs:146-182`), key-id comparison and `verify_reader`, freshness, the cache, one refresh per
+  source, the state machine of §7, images (extract the PNG and data-URL helpers private to `local_apps`,
+  `native/local_apps/icons.rs:97,305-331`, and add JPEG and WebP) and the `Store` methods over `privateSources`.
+- **Effective catalog** (§6): replace the `official_catalog()` callers on read-only paths and pass the merged list to
+  `inspect` and `matched_apps`. Decide how private apps enter detection and open; recommended: a narrow input (`id`,
+  `name`, `detection`, `version`) that leaves the official `CatalogApp` (`crate/src/lib.rs:44-45`) and the install path
+  untouched. A missing or unreadable official cache must count as an empty official catalog there, not as an error
+  (`nexo.appNoCatalog`, `native/apps.rs:94-97`), or private apps would vanish whenever it has not loaded.
+- **Webview**: `HubApp.source` gains `private` plus the source id and label (`web/model.ts:25`,
+  `web/catalog/mapping.ts:27`). Review the ten `source === 'official'` checks (`web/App.tsx:108,130,177,430,545`,
+  `web/catalog/index.tsx:23,86,88,161`, `web/catalog/install/use-installs.ts:122`): Open also applies to private apps,
+  Install, Update and install state stay official-only, and Close is not required by S6 (decide). Also the §4 banner and
+  icon changes, `selectOfficialNews` over the merged catalog (`web/news/selection.ts:34-35`) and the Sources tab (es, en).
+- **Checks and docs**: follow `AGENTS.md`; verify in the real WebView2 (ADR 0001, rule 6), including the six-tab bar;
+  update `docs/catalog.md` and `docs/troubleshooting.md`. The test matrix is #121's, written from §2 to §7 (including
+  older-Nexo config preservation and an unchanged CSP).
+
+### #122: signing tool and first private catalog
+
+- **Tool**: validates with the same private parser (one implementation, for example a small binary in `nexo-catalog`),
+  stamps `generatedAt` as the current UTC time in whole seconds, signs through the Tauri signer (no new crypto), writes
+  `catalog.json.sig`, verifies the pair again before publishing and refuses a `generatedAt` not later than the last
+  published one. It holds no secret, so it may live in this public repository; the private catalog and keys do not (§8).
+- **First catalog**, ids `cadencia` and `criterio`, each equal to the app id the app sends when it registers with the
+  hub ([protocol.md](protocol.md)). Per app: the required fields of §1, one public HTTPS image (D7), the exact protocol
+  menu item ids as `actions` (up to 20) and, for `windows-x86_64`, `version`, `releasedAt` and `detection` with the
+  exact installer `DisplayName`, `Publisher` and executable path, confirmed from the real installers as
+  [catalog.md](catalog.md) requires. No install fields and no `links.github` (§8). Smoke-test the pair as a file source
+  and as a URL source with a build that includes #121; the real catalog never enters this repository.
+
+### #123: token for private repositories
+
+- **Storage**: the operating system's credential store, per source; never in `config.json`, URLs or logs. Sent only to
+  the source's own host and to asset-redirect hosts, which need an allow-list like `native/install_download.rs:172`.
+- **Install fields on**: select by source id and app id and fetch a `FreshCatalog` per source; replace the egdev6
+  release-asset rule with a per-source URL policy at selection time, checking install prerequisites (key present, asset
+  name) there and not in the schema. Update detection from `latestJsonUrl` uses the token and the Tauri updater
+  manifest format; installer verification (`verify_reader`, the `.sig` at `<installerUrl>.sig`) stays as it is.
+- **Trust and UX**: the source key authenticates every `updaterPublicKey` it lists, so it becomes the install root of
+  trust for that source; revisit rotation and revocation then. The token is entered and revoked in Settings › Sources,
+  with 401 and 403 as a new source state. How private release assets are downloaded was not investigated.
+
+## Verification notes
+
+Read and cited at commit `6e3b925`; nothing was built, run or tested, and only `docs/` changed. Not verified: the Tauri
+CLI (key generation, signing, the `.pub` file name and the trusted comment it writes; the only evidence is the test
+vector `apps/hub/src-tauri/tests/fixtures/tauri-test.sig.txt`, and #122 pins the commands); that minisign key ids are
+random (§2); that a sixth Settings tab fits in 600 px (§7); the JPEG and WebP parsing and the larger PNG caps for art
+(§4), which are new code; and the official catalog never having loaded (§6), a design statement.
