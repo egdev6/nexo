@@ -11,10 +11,11 @@
 
 ## Tasks
 
-- T1 (S1, S3) Catalog v5 schema/parsers (Rust + TS): v5 = v4 + `actions`; v4 parser back to the exact v0.3.0 contract (rejects `actions`); hub loads v5 endpoint, falls back to v4 when v5 is missing (404) or unreadable; cache keeps working; docs/catalog.md — worker — status: pending
-- T2 (S2) Result window 30 s + widget "running…" state while awaiting a result — same worker — status: pending
+- T1 (S1, S3) Catalog v5 schema/parsers (Rust + TS): v5 = v4 + `actions`; v4 parser back to the exact v0.3.0 contract (rejects `actions`); hub loads v5 endpoint, falls back to v4 when v5 is missing (404) or unreadable; cache keeps working; docs/catalog.md — worker mx8xxr5s-q-kifs — commit 2e81517 — status: done (automated)
+- T2 (S2) Result window 30 s + widget "running…" state while awaiting a result — same worker — commit ebd0d25 — status: done (automated)
 - T3 (S4) Catalog repo: add v5/catalog.json with Antena actions (v4 untouched) — parent, after consent — status: pending
 
 ## Log
 
 - L1: Antena session (egdev6/antena#398) asked to declare its actions in catalog v4 and asked Nexo's action_result timeout (10 s; its cold worst case ~25 s). Parent found S3 (adding actions to v4 would break Nexo 0.3.0). Maintainer decisions S1, S2; local apps: "Sí, opción A + traspaso" (handoffs sent to the Cadencia and Criterio sessions).
+- L2: Worker mx8xxr5s-q-kifs: v5 = v4 + actions (Rust parse_catalog_v5/parse_catalog_document, TS parseCatalogV5/parseCatalogDocument); v4 restored to the v0.3.0 contract (differential vs v0.3.0: 70 inputs, 0 differences, Rust and TS); both consumers load v5 then fall back to v4 when v5 answers but is unusable (any HTTP error, invalid document), no fallback when there is no answer; one 8 s budget; cache file name kept (catalog-v4.json) and holds the last valid v4 or v5 load; fixed two hard-coded schemaVersion === 4 checks (catalog/index.tsx, update.ts). RESULT_WINDOW 30 s; widget "Ejecutando…" while awaiting a result, closes silently after 30 s; delivery failsafe stays 10 s. Parent applied the worker's 22-line patch to catalog-refresh.test.tsx and local-apps/isolation.test.tsx (they asserted the single v4 fetch). Vitest 911/911, tsc, biome ok. Maintainer: skip the local end-to-end check; release and test installed builds, fix forward ("sacamos releases y probamos directamente...siempre podemos subir fixes"). Antena confirmed the 30 s window.
