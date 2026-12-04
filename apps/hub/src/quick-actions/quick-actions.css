@@ -150,7 +150,9 @@
 .quick-actions-list {
   display: grid;
   gap: var(--space-1);
-  max-block-size: calc(40dvh / var(--qa-scale));
+  /* Grow with the actions; scroll only when the list would not fit in the widget window
+     (the reserve covers the panel header, footer and outer margins). */
+  max-block-size: calc(100dvh / var(--qa-scale) - var(--space-24) * 2);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -207,7 +209,23 @@
 .quick-actions[data-motion="entering"] .quick-actions-ring {
   animation: quick-actions-ring-enter var(--qa-enter-ring-duration) var(--ease-out) var(--qa-enter-ring-delay) both;
 }
-.quick-actions[data-motion="closing"] { animation: quick-actions-exit var(--duration-fast) var(--ease-spring) both; }
+/* Exit plays the entry in reverse: ring and panel leave first, the center last.
+   The stage animation spans the whole exit and is the one the close handshake waits for. */
+.quick-actions[data-motion="closing"] {
+  animation: quick-actions-exit calc(var(--qa-enter-ring-delay) + var(--qa-enter-ring-duration)) linear both;
+}
+.quick-actions[data-motion="closing"] .quick-actions-ring {
+  animation: quick-actions-ring-enter var(--qa-enter-ring-duration) var(--ease-out) reverse both;
+}
+.quick-actions[data-motion="closing"] .quick-actions-panel {
+  animation: quick-actions-surface-enter var(--qa-enter-panel-duration) var(--ease-out) reverse both;
+}
+.quick-actions[data-motion="closing"] .quick-actions-core {
+  animation: quick-actions-surface-enter var(--duration-fast) var(--ease-out) calc(var(--qa-enter-ring-delay) + var(--qa-enter-ring-duration) - var(--duration-fast)) reverse both;
+}
+.quick-actions[data-motion="closing"] .quick-actions-core-content {
+  animation: quick-actions-core-enter var(--duration-fast) var(--ease-out) calc(var(--qa-enter-ring-delay) + var(--qa-enter-ring-duration) - var(--duration-fast)) reverse both;
+}
 
 @keyframes quick-actions-surface-enter {
   from { opacity: 0; }
@@ -222,12 +240,13 @@
 }
 
 @keyframes quick-actions-exit {
-  to { opacity: 0; transform: translate(4%, 4%) scale(0.92); }
+  /* Timing only: the parts animate themselves; keep the stage visible until the end. */
+  from, to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .quick-actions[data-motion],
-  .quick-actions[data-motion="entering"] :is(.quick-actions-core, .quick-actions-core-content, .quick-actions-ring, .quick-actions-panel) {
+  .quick-actions[data-motion] :is(.quick-actions-core, .quick-actions-core-content, .quick-actions-ring, .quick-actions-panel) {
     animation: none;
   }
   .quick-actions-beam,

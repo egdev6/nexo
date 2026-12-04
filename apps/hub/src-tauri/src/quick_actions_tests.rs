@@ -407,7 +407,7 @@ fn close_request_emits_once_and_waits_for_a_matching_acknowledgement() {
     };
     let schedule = |id, delay| {
         assert_eq!(id, generation);
-        assert_eq!(delay, Duration::from_millis(250));
+        assert_eq!(delay, Duration::from_millis(600));
         events.borrow_mut().push("watchdog");
     };
     let hide = || {
@@ -447,7 +447,7 @@ fn timeout_hides_even_without_a_renderer_and_cannot_hide_a_later_opening() {
         Err("renderer unavailable")
     );
     let (timeout_generation, delay) = timer.get().unwrap();
-    assert_eq!(delay, Duration::from_millis(250));
+    assert_eq!(delay, Duration::from_millis(600));
     assert_eq!(hides.get(), 0);
     // The real watchdog calls exactly the same completion path as the renderer.
     assert_eq!(flow.finish(timeout_generation, hide), Ok(Some(true)));
