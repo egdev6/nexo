@@ -112,8 +112,9 @@ it('keeps manual records and legacy metadata out of News inputs, requests and of
   }
   const projected = projectCatalog(officialProjected);
   expect(JSON.stringify(projected)).not.toContain(secrets[0]);
-  // Only the v4 endpoint is requested, with redirects refused and no local data.
-  const officialEndpoints = ['https://egdev6.github.io/nexo-catalog/v4/catalog.json'];
+  // Only the official feeds are requested, v5 first and the frozen v4 as fallback (the fake serves
+  // a v4 document for both), with redirects refused and no local data.
+  const officialEndpoints = ['https://egdev6.github.io/nexo-catalog/v5/catalog.json', 'https://egdev6.github.io/nexo-catalog/v4/catalog.json'];
   expect(fetcher).toHaveBeenCalled();
   for (const [url, options] of fetcher.mock.calls) {
     expect(officialEndpoints).toContain(url);

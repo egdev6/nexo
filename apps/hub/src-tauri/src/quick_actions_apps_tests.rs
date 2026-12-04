@@ -59,12 +59,12 @@ fn cache(apps: Value) -> MenuCache {
 
 fn declared(actions: Value) -> CatalogApp {
     let mut document: Value = serde_json::from_str(include_str!(
-        "../../../../crates/nexo-catalog/fixtures/v4.json"
+        "../../../../crates/nexo-catalog/fixtures/v5.json"
     ))
     .unwrap();
     document["apps"][0]["actions"] = actions;
-    let catalog = nexo_catalog::parse_catalog_v4(&document.to_string()).unwrap();
-    let projected = nexo_catalog::project_catalog_v4(&catalog, "windows-x86_64");
+    let catalog = nexo_catalog::parse_catalog_v5(&document.to_string()).unwrap();
+    let projected = nexo_catalog::project_catalog_v5(&catalog, "windows-x86_64");
     CatalogApp::installed(projected.apps.into_iter().next().unwrap(), true)
 }
 

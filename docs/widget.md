@@ -48,7 +48,7 @@ Implementation: #76. Protocol follow-up: #75.
 | Opening | "Opening <app>…" until the app registers and offers the selected item enabled. The hub delivers it once, without another selection. |
 | Not delivered after 20 s | "Could not connect to <app>." with **Retry**. This includes apps that register but do not offer the selected item before the deadline. The expired request is never delivered; retry is a new request for the same item. |
 | Launch failed | "Could not open <app>." |
-| Action delivered | With `action_result`, the widget waits for the app's success or error and displays its message when provided. It reports separately if no result arrives within 10 s. Without the capability it closes after delivery. |
+| Action delivered | With `action_result`, the widget shows "Running…" while it waits for the app's success or error, then displays the result and its message when provided. The wait lasts up to 30 s, which covers an app that was just launched; if no result arrives by then, the widget closes without an error because the action was delivered. Without the capability it closes right after delivery. |
 | Not responding | Warning status on the tile and in the panel header. |
 
 ### Keyboard
@@ -100,7 +100,7 @@ app takes precedence if it shares the ID. Leave the field blank, or clear it and
 app's own ID instead.
 
 **Action sources**: Settings › Widget and the widget use the live menu when connected. Otherwise they
-use the installed app's catalog v4 `actions`, if declared, then the last cached menu. An explicitly empty
+use the installed app's catalog `actions`, if declared (only in the v5 feed, see [catalog.md](catalog.md)), then the last cached menu. An explicitly empty
 list is authoritative. Catalog actions can be toggled and run before the app has ever connected. The
 widget renders `icon` and `group` from live or catalog actions. Local apps rely on their live or cached menu.
 

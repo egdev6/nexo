@@ -1,15 +1,20 @@
-//! Native v4 catalog source for installation authorization.
+//! Native catalog source for installation authorization.
 //!
-//! This is not an authorization by itself. A transaction must obtain a new catalog at
-//! the action boundary and another immediately before spawning, then revalidate its
+//! The v5 feed is read first and the frozen v4 feed is the fallback, mirroring the webview
+//! loader. This is not an authorization by itself. A transaction must obtain a new catalog
+//! at the action boundary and another immediately before spawning, then revalidate its
 //! selection. Cache contents and renderer-provided documents cannot construct this type.
 
 use crate::install_download::{Body, Network, ResponseKind};
 use nexo_catalog::{Catalog, CatalogApp};
 use std::time::Duration;
 
+/// Preferred feed: v4 plus the app-scoped widget actions.
+pub const OFFICIAL_V5_FEED: &str = "https://egdev6.github.io/nexo-catalog/v5/catalog.json";
+/// Frozen at the Nexo 0.3.0 contract: installed 0.3.x clients read only this one.
 pub const OFFICIAL_V4_FEED: &str = "https://egdev6.github.io/nexo-catalog/v4/catalog.json";
 pub const FEED_LIMIT: u64 = 2 * 1024 * 1024;
+/// One budget for the whole fetch, including the v4 fallback.
 pub const FEED_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,47 +129,90 @@ impl<N> NativeFeed<N> {
     }
 }
 
+/// The server answered, but not with a usable catalog of that feed's version, so the other
+/// feed may still be fine. No answer at all (network failure, timeout) says nothing about v5.
+fn unusable(error: FeedError) -> bool {
+    matches!(
+        error,
+        FeedError::InvalidResponse
+            | FeedError::TooLarge
+            | FeedError::LengthMismatch
+            | FeedError::InvalidCatalog
+    )
+}
+
+impl<N: Network> NativeFeed<N> {
+    /// Read one whole response from exactly `url`, bounded in size, as UTF-8 text.
+    async fn download(&self, url: &str) -> Result<String, FeedError> {
+        let response = self
+            .network
+            .get(url)
+            .await
+            .map_err(|_| FeedError::Network)?;
+        if response.effective_url != url {
+            return Err(FeedError::InvalidResponse);
+        }
+        let ResponseKind::Ok { length, mut body } = response.kind else {
+            return Err(FeedError::InvalidResponse);
+        };
+        if length.is_some_and(|length| length > FEED_LIMIT) {
+            return Err(FeedError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.next().await.map_err(|_| FeedError::Network)? {
+            if chunk.is_empty() {
+                return Err(FeedError::InvalidResponse);
+            }
+            let received = (bytes.len() as u64)
+                .checked_add(chunk.len() as u64)
+                .ok_or(FeedError::TooLarge)?;
+            if received > FEED_LIMIT {
+                return Err(FeedError::TooLarge);
+            }
+            if length.is_some_and(|length| received > length) {
+                return Err(FeedError::LengthMismatch);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if length.is_some_and(|length| length != bytes.len() as u64) {
+            return Err(FeedError::LengthMismatch);
+        }
+        String::from_utf8(bytes).map_err(|_| FeedError::InvalidCatalog)
+    }
+
+    async fn fetch_v5(&self) -> Result<Catalog, FeedError> {
+        let text = self.download(OFFICIAL_V5_FEED).await?;
+        let document =
+            nexo_catalog::parse_catalog_v5(&text).map_err(|_| FeedError::InvalidCatalog)?;
+        Ok(nexo_catalog::project_catalog_v5(
+            &document,
+            self.platform_key(),
+        ))
+    }
+
+    async fn fetch_v4(&self) -> Result<Catalog, FeedError> {
+        let text = self.download(OFFICIAL_V4_FEED).await?;
+        let document =
+            nexo_catalog::parse_catalog_v4(&text).map_err(|_| FeedError::InvalidCatalog)?;
+        Ok(nexo_catalog::project_catalog_v4(
+            &document,
+            self.platform_key(),
+        ))
+    }
+
+    fn platform_key(&self) -> &str {
+        self.platform.as_deref().unwrap_or("")
+    }
+}
+
 impl<N: Network> CatalogFeed for NativeFeed<N> {
     async fn fetch(&self) -> Result<FreshCatalog, FeedError> {
         let fetch = async {
-            let response = self
-                .network
-                .get(OFFICIAL_V4_FEED)
-                .await
-                .map_err(|_| FeedError::Network)?;
-            if response.effective_url != OFFICIAL_V4_FEED {
-                return Err(FeedError::InvalidResponse);
-            }
-            let ResponseKind::Ok { length, mut body } = response.kind else {
-                return Err(FeedError::InvalidResponse);
+            let catalog = match self.fetch_v5().await {
+                // Each fetch starts at v5 again; the fallback is never remembered.
+                Err(error) if unusable(error) => self.fetch_v4().await?,
+                other => other?,
             };
-            if length.is_some_and(|length| length > FEED_LIMIT) {
-                return Err(FeedError::TooLarge);
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = body.next().await.map_err(|_| FeedError::Network)? {
-                if chunk.is_empty() {
-                    return Err(FeedError::InvalidResponse);
-                }
-                let received = (bytes.len() as u64)
-                    .checked_add(chunk.len() as u64)
-                    .ok_or(FeedError::TooLarge)?;
-                if received > FEED_LIMIT {
-                    return Err(FeedError::TooLarge);
-                }
-                if length.is_some_and(|length| received > length) {
-                    return Err(FeedError::LengthMismatch);
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            if length.is_some_and(|length| length != bytes.len() as u64) {
-                return Err(FeedError::LengthMismatch);
-            }
-            let text = std::str::from_utf8(&bytes).map_err(|_| FeedError::InvalidCatalog)?;
-            let document =
-                nexo_catalog::parse_catalog_v4(text).map_err(|_| FeedError::InvalidCatalog)?;
-            let catalog =
-                nexo_catalog::project_catalog_v4(&document, self.platform.as_deref().unwrap_or(""));
             Ok(FreshCatalog { catalog })
         };
         tokio::time::timeout(FEED_TIMEOUT, fetch)

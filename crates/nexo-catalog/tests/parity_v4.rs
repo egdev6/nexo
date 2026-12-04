@@ -1,33 +1,10 @@
-use nexo_catalog::{parse_catalog_v4, project_catalog_v4};
+mod common;
+
+use nexo_catalog::{CatalogError, parse_catalog_v4, project_catalog_v4};
 use serde_json::{Value, json};
 
 fn patched_document(case: &Value) -> Value {
-    let mut document: Value = serde_json::from_str(include_str!("../fixtures/v4.json")).unwrap();
-    for patch in case["patches"].as_array().into_iter().flatten() {
-        let path = patch["path"].as_str().unwrap();
-        match patch["op"].as_str().unwrap() {
-            "set" => *document.pointer_mut(path).unwrap() = patch["value"].clone(),
-            "remove" | "add" => {
-                let (parent, key) = path.rsplit_once('/').unwrap();
-                let object = document
-                    .pointer_mut(parent)
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap();
-                if patch["op"] == "remove" {
-                    object.remove(key).unwrap();
-                } else {
-                    object.insert(key.to_owned(), patch["value"].clone());
-                }
-            }
-            "duplicate" => {
-                let items = document.pointer_mut(path).unwrap().as_array_mut().unwrap();
-                items.push(items[0].clone());
-            }
-            _ => panic!("unknown patch"),
-        }
-    }
-    document
+    common::patched_document(include_str!("../fixtures/v4.json"), case)
 }
 
 #[test]
@@ -55,59 +32,22 @@ fn shared_v4_corpus_pins_validation_and_platform_projections() {
 
 fn with_actions(actions: &Value) -> Value {
     let mut document: Value = serde_json::from_str(include_str!("../fixtures/v4.json")).unwrap();
-    // Both apps may reuse the same item IDs, since the ID scope is the app.
     for app in document["apps"].as_array_mut().unwrap() {
         app["actions"] = actions.clone();
     }
     document
 }
 
-fn assert_actions_round_trip(actions: &Value) {
-    let document = with_actions(actions);
-    let parsed = parse_catalog_v4(&document.to_string()).unwrap();
-    assert_eq!(serde_json::to_value(&parsed).unwrap(), document);
-    for (platform, count) in [("windows-x86_64", 2), ("darwin-aarch64", 1)] {
-        let projected = serde_json::to_value(project_catalog_v4(&parsed, platform)).unwrap();
-        let apps = projected["apps"].as_array().unwrap();
-        assert_eq!(apps.len(), count);
-        for app in apps {
-            assert_eq!(app["actions"], *actions);
-        }
-    }
-}
-
-fn actions_at_limits() -> Value {
-    Value::Array(
-        (0..20)
-            .map(|n| {
-                json!({
-                    "id": format!("action-{n}"),
-                    "label": "🧪".repeat(60),
-                    "group": "🧪".repeat(40),
-                    "icon": "🧪".repeat(32),
-                })
-            })
-            .collect(),
-    )
-}
-
 #[test]
-fn shared_v4_actions_accept_metadata_and_empty_lists() {
+fn v4_rejects_actions_exactly_like_nexo_0_3_0() {
+    // Released clients parse v4 with deny_unknown_fields: `actions` may exist only in v5.
     let fixture: Value = serde_json::from_str(include_str!("../fixtures/actions-v4.json")).unwrap();
-    assert_actions_round_trip(&fixture["valid"]);
-    assert_actions_round_trip(&json!([]));
-}
-
-#[test]
-fn shared_v4_actions_reject_invalid_lists() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/actions-v4.json")).unwrap();
-    for case in fixture["invalid"].as_array().unwrap() {
+    for case in fixture["rejected"].as_array().unwrap() {
         let error = parse_catalog_v4(&with_actions(&case["actions"]).to_string()).unwrap_err();
+        assert_eq!(error, CatalogError::Document, "{}", case["name"]);
         assert_eq!(
             error.to_string(),
-            case["error"]
-                .as_str()
-                .unwrap_or("malformed catalog or missing field"),
+            "malformed catalog or missing field",
             "{}",
             case["name"]
         );
@@ -115,32 +55,31 @@ fn shared_v4_actions_reject_invalid_lists() {
 }
 
 #[test]
-fn v4_accepts_twenty_actions_at_the_unicode_length_limits() {
-    assert_actions_round_trip(&actions_at_limits());
-}
-
-#[test]
-fn v4_rejects_twenty_one_actions() {
-    let mut actions = actions_at_limits();
-    actions
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "extra", "label": "Extra"}));
-    let error = parse_catalog_v4(&with_actions(&actions).to_string()).unwrap_err();
-    assert_eq!(error.to_string(), "too many catalog actions");
-}
-
-#[test]
-fn v4_rejects_overlong_action_strings() {
-    for (field, limit) in [("label", 60), ("group", 40), ("icon", 32)] {
-        let mut actions = actions_at_limits();
-        actions[0][field] = json!("🧪".repeat(limit + 1));
-        let error = parse_catalog_v4(&with_actions(&actions).to_string()).unwrap_err();
+fn v4_rejects_actions_on_a_single_app_and_even_when_empty() {
+    for (app, actions) in [
+        (0, json!([])),
+        (1, json!([{"id": "pause", "label": "Pause"}])),
+    ] {
+        let mut document: Value =
+            serde_json::from_str(include_str!("../fixtures/v4.json")).unwrap();
+        document["apps"][app]["actions"] = actions;
         assert_eq!(
-            error.to_string(),
-            "catalog action text exceeds its length limit",
-            "{field}"
+            parse_catalog_v4(&document.to_string()).unwrap_err(),
+            CatalogError::Document,
+            "app {app}"
         );
+    }
+}
+
+#[test]
+fn v4_projections_never_carry_actions() {
+    let catalog = parse_catalog_v4(include_str!("../fixtures/v4.json")).unwrap();
+    for platform in ["windows-x86_64", "darwin-aarch64"] {
+        let projected = serde_json::to_value(project_catalog_v4(&catalog, platform)).unwrap();
+        assert_eq!(projected["schemaVersion"], json!(4));
+        for app in projected["apps"].as_array().unwrap() {
+            assert!(app.get("actions").is_none(), "{platform}");
+        }
     }
 }
 

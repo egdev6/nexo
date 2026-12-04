@@ -1,7 +1,10 @@
 //! Public, maintainer-curated catalog formats.
 //!
 //! Validate v4 wire documents with [`parse_catalog_v4`], then project them with
-//! [`project_catalog_v4`]. [`parse_catalog`] retains the flat v1–v3 formats.
+//! [`project_catalog_v4`]. v5 is v4 plus optional app-scoped `actions`: use
+//! [`parse_catalog_v5`] and [`project_catalog_v5`]. v4 stays frozen at the Nexo 0.3.0
+//! contract and rejects `actions`. [`parse_catalog_document`] reads either wire version.
+//! [`parse_catalog`] retains the flat v1–v3 formats.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::DateTime;
@@ -68,7 +71,7 @@ pub struct CatalogApp {
     )]
     pub detection: Option<Detection>,
     pub news: Vec<NewsEntry>,
-    /// Present only on projected v4 apps.
+    /// Present only on projected v5 apps.
     #[serde(
         default,
         deserialize_with = "optional_actions",
@@ -88,6 +91,49 @@ pub struct CatalogV4 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogAppV4 {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub art_url: Option<String>,
+    pub integration_level: IntegrationLevel,
+    pub featured: bool,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub links: Option<DiscoveryLinks>,
+    pub news: Vec<NewsEntry>,
+    pub platforms: BTreeMap<String, PlatformEntry>,
+}
+
+/// The v5 wire document: v4 plus optional app-scoped `actions`.
+///
+/// It is published at a separate endpoint because Nexo 0.3.0 parses v4 with
+/// `deny_unknown_fields`, so v4 documents can never carry `actions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CatalogV5 {
+    pub schema_version: u64,
+    pub apps: Vec<CatalogAppV5>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CatalogAppV5 {
     pub id: String,
     pub name: String,
     pub tagline: String,
@@ -164,28 +210,76 @@ pub struct PlatformEntry {
     pub detection: Option<WindowsDetection>,
 }
 
-impl CatalogAppV4 {
-    fn project(&self, entry: &PlatformEntry) -> CatalogApp {
+/// What the v4 and v5 wire formats share, so their validation and projection cannot drift.
+trait WireApp {
+    fn id(&self) -> &str;
+    fn platforms(&self) -> &BTreeMap<String, PlatformEntry>;
+    /// Only v5 declares actions; v4 has no such field.
+    fn actions(&self) -> Option<&[CatalogAction]>;
+    fn project(&self, entry: &PlatformEntry) -> CatalogApp;
+}
+
+macro_rules! project_wire_app {
+    ($app:expr, $entry:expr, $actions:expr) => {
         CatalogApp {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            tagline: self.tagline.clone(),
-            description: self.description.clone(),
-            tags: self.tags.clone(),
-            icon_url: self.icon_url.clone(),
-            art_url: self.art_url.clone(),
-            installer_url: entry.installer_url.clone(),
-            latest_json_url: entry.latest_json_url.clone(),
-            updater_public_key: entry.updater_public_key.clone(),
-            integration_level: self.integration_level,
-            released_at: entry.released_at.clone(),
-            featured: self.featured,
-            version: Some(entry.version.clone()),
-            links: self.links.clone(),
-            detection: entry.detection.clone().map(|windows| Detection { windows }),
-            news: self.news.clone(),
-            actions: self.actions.clone(),
+            id: $app.id.clone(),
+            name: $app.name.clone(),
+            tagline: $app.tagline.clone(),
+            description: $app.description.clone(),
+            tags: $app.tags.clone(),
+            icon_url: $app.icon_url.clone(),
+            art_url: $app.art_url.clone(),
+            installer_url: $entry.installer_url.clone(),
+            latest_json_url: $entry.latest_json_url.clone(),
+            updater_public_key: $entry.updater_public_key.clone(),
+            integration_level: $app.integration_level,
+            released_at: $entry.released_at.clone(),
+            featured: $app.featured,
+            version: Some($entry.version.clone()),
+            links: $app.links.clone(),
+            detection: $entry
+                .detection
+                .clone()
+                .map(|windows| Detection { windows }),
+            news: $app.news.clone(),
+            actions: $actions,
         }
+    };
+}
+
+impl WireApp for CatalogAppV4 {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn platforms(&self) -> &BTreeMap<String, PlatformEntry> {
+        &self.platforms
+    }
+
+    fn actions(&self) -> Option<&[CatalogAction]> {
+        None
+    }
+
+    fn project(&self, entry: &PlatformEntry) -> CatalogApp {
+        project_wire_app!(self, entry, None)
+    }
+}
+
+impl WireApp for CatalogAppV5 {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn platforms(&self) -> &BTreeMap<String, PlatformEntry> {
+        &self.platforms
+    }
+
+    fn actions(&self) -> Option<&[CatalogAction]> {
+        self.actions.as_deref()
+    }
+
+    fn project(&self, entry: &PlatformEntry) -> CatalogApp {
+        project_wire_app!(self, entry, self.actions.clone())
     }
 }
 
@@ -635,34 +729,37 @@ fn validate_actions(actions: &[CatalogAction]) -> Result<(), CatalogError> {
     Ok(())
 }
 
-/// Decode and validate every platform entry of a v4 wire document.
-pub fn parse_catalog_v4(input: &str) -> Result<CatalogV4, CatalogError> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(input).map_err(|_| CatalogError::Document)?;
-    if let Some(version) = value.get_mut("schemaVersion")
-        && version.is_number()
+/// Decode a wire document whose `schemaVersion` must be exactly `version`.
+fn decode_wire<T: serde::de::DeserializeOwned>(
+    mut value: serde_json::Value,
+    version: u64,
+) -> Result<T, CatalogError> {
+    // JSON Schema and JavaScript treat 4 and 4.0 as the same number.
+    if let Some(found) = value.get_mut("schemaVersion")
+        && found.is_number()
     {
-        if version.as_f64() != Some(4.0) {
+        if found.as_f64() != Some(version as f64) {
             return Err(CatalogError::SchemaVersion);
         }
-        *version = serde_json::Value::from(4);
+        *found = serde_json::Value::from(version);
     }
-    let catalog: CatalogV4 = serde_json::from_value(value).map_err(|_| CatalogError::Document)?;
-    if catalog.schema_version != 4 {
-        return Err(CatalogError::SchemaVersion);
-    }
+    serde_json::from_value(value).map_err(|_| CatalogError::Document)
+}
+
+/// Validate every platform entry (and the actions, in v5) of a decoded wire document.
+fn validate_wire_apps<A: WireApp>(apps: &[A], schema_version: u64) -> Result<(), CatalogError> {
     let mut app_ids = HashSet::new();
-    for app in &catalog.apps {
-        if app.platforms.is_empty() {
+    for app in apps {
+        if app.platforms().is_empty() {
             return Err(CatalogError::Document);
         }
-        if !app_ids.insert(&app.id) {
+        if !app_ids.insert(app.id()) {
             return Err(CatalogError::DuplicateId);
         }
-        if let Some(actions) = &app.actions {
+        if let Some(actions) = app.actions() {
             validate_actions(actions)?;
         }
-        for (key, entry) in &app.platforms {
+        for (key, entry) in app.platforms() {
             let Some((os, arch)) = key.split_once('-') else {
                 return Err(CatalogError::Document);
             };
@@ -672,20 +769,99 @@ pub fn parse_catalog_v4(input: &str) -> Result<CatalogV4, CatalogError> {
             {
                 return Err(CatalogError::Document);
             }
-            validate_app(&app.project(entry), 4, None)?;
+            validate_app(&app.project(entry), schema_version, None)?;
         }
     }
+    Ok(())
+}
+
+fn parse_wire_v4(value: serde_json::Value) -> Result<CatalogV4, CatalogError> {
+    let catalog: CatalogV4 = decode_wire(value, 4)?;
+    if catalog.schema_version != 4 {
+        return Err(CatalogError::SchemaVersion);
+    }
+    validate_wire_apps(&catalog.apps, 4)?;
     Ok(catalog)
+}
+
+fn parse_wire_v5(value: serde_json::Value) -> Result<CatalogV5, CatalogError> {
+    let catalog: CatalogV5 = decode_wire(value, 5)?;
+    if catalog.schema_version != 5 {
+        return Err(CatalogError::SchemaVersion);
+    }
+    validate_wire_apps(&catalog.apps, 5)?;
+    Ok(catalog)
+}
+
+fn json_document(input: &str) -> Result<serde_json::Value, CatalogError> {
+    serde_json::from_str(input).map_err(|_| CatalogError::Document)
+}
+
+/// Decode and validate every platform entry of a v4 wire document.
+///
+/// This is the Nexo 0.3.0 contract, frozen: v4 has no `actions`, so the field is rejected.
+pub fn parse_catalog_v4(input: &str) -> Result<CatalogV4, CatalogError> {
+    parse_wire_v4(json_document(input)?)
+}
+
+/// Decode and validate every platform entry and action list of a v5 wire document.
+pub fn parse_catalog_v5(input: &str) -> Result<CatalogV5, CatalogError> {
+    parse_wire_v5(json_document(input)?)
+}
+
+fn project_wire<A: WireApp>(schema_version: u64, apps: &[A], platform: &str) -> Catalog {
+    Catalog {
+        schema_version,
+        apps: apps
+            .iter()
+            .filter_map(|app| {
+                app.platforms()
+                    .get(platform)
+                    .map(|entry| app.project(entry))
+            })
+            .collect(),
+    }
 }
 
 /// Project a validated v4 document into the existing flat model for one platform.
 pub fn project_catalog_v4(catalog: &CatalogV4, platform: &str) -> Catalog {
-    Catalog {
-        schema_version: 4,
-        apps: catalog
-            .apps
-            .iter()
-            .filter_map(|app| app.platforms.get(platform).map(|entry| app.project(entry)))
-            .collect(),
+    project_wire(4, &catalog.apps, platform)
+}
+
+/// Project a validated v5 document into the existing flat model for one platform.
+pub fn project_catalog_v5(catalog: &CatalogV5, platform: &str) -> Catalog {
+    project_wire(5, &catalog.apps, platform)
+}
+
+/// A validated v4 or v5 wire document, for readers that accept whichever version the last
+/// successful load produced (the app-data cache and the installed-app projection).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogDocument {
+    V4(CatalogV4),
+    V5(CatalogV5),
+}
+
+impl CatalogDocument {
+    /// Project the document into the flat model for one platform.
+    pub fn project(&self, platform: &str) -> Catalog {
+        match self {
+            Self::V4(catalog) => project_catalog_v4(catalog, platform),
+            Self::V5(catalog) => project_catalog_v5(catalog, platform),
+        }
+    }
+}
+
+/// Decode and validate a v4 or v5 wire document, each under its own contract.
+pub fn parse_catalog_document(input: &str) -> Result<CatalogDocument, CatalogError> {
+    let value = json_document(input)?;
+    // Anything that is not v5 is judged as v4, which reports the unsupported versions.
+    if value
+        .get("schemaVersion")
+        .and_then(serde_json::Value::as_f64)
+        == Some(5.0)
+    {
+        parse_wire_v5(value).map(CatalogDocument::V5)
+    } else {
+        parse_wire_v4(value).map(CatalogDocument::V4)
     }
 }
