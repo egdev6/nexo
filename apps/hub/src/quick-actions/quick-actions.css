@@ -150,7 +150,9 @@
 .quick-actions-list {
   display: grid;
   gap: var(--space-1);
-  max-block-size: calc(40dvh / var(--qa-scale));
+  /* Grow with the actions; scroll only when the list would not fit in the widget window
+     (the reserve covers the panel header, footer and outer margins). */
+  max-block-size: calc(100dvh / var(--qa-scale) - var(--space-24) * 2);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
