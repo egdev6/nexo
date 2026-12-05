@@ -12,3 +12,7 @@ apps/hub/src-tauri/licenses/*.txt text eol=lf
 /apps/hub/biome.json text eol=lf
 /apps/hub/src/**/*.json text eol=lf
 /apps/hub/scripts/**/*.json text eol=lf
+
+# Signed test fixtures: their exact bytes are what the signatures cover, so never convert
+# line endings (a CRLF checkout would make every signature fail to verify).
+/apps/hub/src-tauri/tests/fixtures/private-source/** -text

@@ -315,6 +315,8 @@ keep serving the last verified copy with a warning (§7); **D6**, a Sources tab,
 
 ### #122: signing tool and first private catalog
 
+[Sign and publish your private catalog](private-catalog.md) with the `nexo-private-catalog` CLI.
+
 - **Tool**: validates with the same private parser (one implementation, for example a small binary in `nexo-catalog`),
   stamps `generatedAt` as the current UTC time in whole seconds, signs through the Tauri signer (no new crypto), writes
   `catalog.json.sig`, verifies the pair again before publishing and refuses a `generatedAt` not later than the last
