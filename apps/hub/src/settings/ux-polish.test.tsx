@@ -66,8 +66,8 @@ it('uses only the back arrow to close settings', () => {
 });
 
 it.each([
-  ['es', ['General', 'Apariencia', 'Widget', 'Apps locales', 'Acerca de'], 'Añadir app'],
-  ['en', ['General', 'Appearance', 'Widget', 'Local apps', 'About'], 'Add app'],
+  ['es', ['General', 'Apariencia', 'Widget', 'Apps locales', 'Fuentes', 'Acerca de'], 'Añadir app'],
+  ['en', ['General', 'Appearance', 'Widget', 'Local apps', 'Sources', 'About'], 'Add app'],
 ] as const)('shows only local app management in the %s local apps tab', async (locale, labels, add) => {
   settings(locale);
   expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(labels);

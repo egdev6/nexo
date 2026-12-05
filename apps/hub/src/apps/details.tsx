@@ -74,7 +74,7 @@ export function AppDetails({
   const locale = useLocale();
   const { open, failed } = useExternalLinks();
   const versionLink = (value: string) => {
-    const href = releaseUrl(app?.links?.github, value);
+    const href = app?.source === 'private' ? undefined : releaseUrl(app?.links?.github, value);
     return href ? (
       <Link href={href} onClick={open}>
         {value}
@@ -85,6 +85,11 @@ export function AppDetails({
   };
   return (
     <>
+      {app?.source === 'private' && (
+        <Text variant="body" foreground="secondary" className="meta">
+          {t(locale, 'sources.attribution', { name: app.sourceLabel })}
+        </Text>
+      )}
       {showInstalledVersion && (
         <Text variant="body" foreground="secondary" className="meta">
           {t(locale, 'app.installedVersionLabel')} {version ? versionLink(version) : t(locale, 'appControl.versionUnavailable')}

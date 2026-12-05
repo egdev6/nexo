@@ -287,6 +287,9 @@ it.each([
   ['catalog', catalogIcon],
   ['local', pngIcon],
   ['local', icoIcon],
+  ['private', pngIcon],
+  ['private', 'data:image/jpeg;base64,/9j/'],
+  ['private', 'data:image/webp;base64,UklGRg=='],
 ] as const)('uses the %s icon in the decorative tile and selected header (%s)', async (source, iconUrl) => {
   mockImageLoading();
   const app = { ...include(antena), source, iconUrl };

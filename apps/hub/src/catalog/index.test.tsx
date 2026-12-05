@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { Link } from '@egdev/ui';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HubApp, Language } from '../model';
-import { CatalogView, catalogBannerUrl } from './index';
+import { CatalogView } from './index';
+import { catalogBannerUrl } from './artwork';
 import { mockImageLoading } from '../test-helpers/image-loading';
 // @ts-ignore Vitest runs in Node; the browser tsconfig excludes Node types.
 import { readFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const apps: HubApp[] = [
+const apps: Exclude<HubApp, { source: 'private' }>[] = [
   {
     id: 'pizarra',
     name: 'Pizarra',
@@ -69,11 +70,11 @@ it('shows metadata without tag badges and preserves the sample install action', 
 });
 
 it.each(['pizarra', 'app-42', '0', '-'])('builds the exact banner URL for valid id %s', (id) => {
-  expect(catalogBannerUrl(id)).toBe(`https://egdev6.github.io/nexo-catalog/banners/${id}.webp`);
+  expect(catalogBannerUrl({ id })).toBe(`https://egdev6.github.io/nexo-catalog/banners/${id}.webp`);
 });
 
 it.each(['', '../secret', 'App', 'app/other', 'app?x', 'app%2fother', 'app\n', ' app', 'á'])('rejects invalid banner id %j', (id) => {
-  expect(catalogBannerUrl(id)).toBeUndefined();
+  expect(catalogBannerUrl({ id })).toBeUndefined();
 });
 
 it('keeps the banner and shows the decorative catalog logo when the banner fails', async () => {

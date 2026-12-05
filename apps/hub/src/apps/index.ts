@@ -28,7 +28,7 @@ export interface InstallationObservation {
   openReason?: string | null;
 }
 
-/** Native scans use the validated official catalog and do not accept paths from the webview. */
+/** Native scans use the effective catalog and do not accept paths from the webview. */
 export async function scanInstallations(): Promise<InstallationObservation[]> {
   const result = await invoke<InstallationObservation[]>('installed_apps');
   if (!Array.isArray(result)) throw new Error('nexo.apps.invalidScan');

@@ -43,7 +43,7 @@ export interface LocalAppRow {
   iconPath?: string;
   /** Informational only; opening still uses the opaque origin ID. */
   executable?: string;
-  /** Official ID or another namespaced local ID. */
+  /** Effective catalog ID or another namespaced local ID. */
   duplicateOf?: string;
 }
 

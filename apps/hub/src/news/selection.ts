@@ -1,5 +1,6 @@
 import type { Catalog, CatalogNews } from '../catalog/format';
-import { projectCatalog } from '../catalog/mapping';
+import { projectNews } from '../catalog/mapping';
+import type { PrivateCatalogSource } from '../catalog/private-sources';
 import type { NewsItem } from '../model';
 import { t } from '../i18n';
 
@@ -31,18 +32,27 @@ export function latestCatalogNews(news: CatalogNews[]): CatalogNews | undefined 
   }, undefined);
 }
 
-/** Call only with a validated official catalog, never local sources. */
-export function selectOfficialNews(catalog: Catalog, now = Date.now()): { items: NewsItem[]; validKeys: Set<string> } {
-  const projected = projectCatalog(catalog);
-  const mapped = new Map(projected.news.map((item) => [item.id, item]));
+/** Select news from the official catalog and the private apps that native says are served. */
+export function selectOfficialNews(catalog: Catalog | undefined, now = Date.now(), sources: PrivateCatalogSource[] = []) {
+  const candidates = [
+    ...(catalog?.apps ?? []).map((app) => ({ app, verified: true, privateSource: undefined })),
+    ...sources.flatMap(({ sourceId, label, state, apps }) =>
+      apps.map((app) => ({ app, verified: state.kind === 'verified', privateSource: { id: sourceId, label } })),
+    ),
+  ];
   const validKeys = new Set<string>();
   const nowInstant = instant(new Date(now).toISOString());
   const cutoff = { ...nowInstant, seconds: nowInstant.seconds - WINDOW_SECONDS };
-  const items: { item: NewsItem & { appName: string }; time: Instant }[] = [];
-  for (const app of catalog.apps) {
-    const appKey = `a:${app.id}`;
+  const items: { item: NewsItem; time: Instant }[] = [];
+  for (const { app, verified, privateSource } of candidates) {
+    // When precedence changes, a different provider's news is not the same seen item.
+    const prefix = privateSource ? `private:${privateSource.id}:` : '';
+    const appKey = `${prefix}a:${app.id}`;
+    const newsKey = (id: string) => `${prefix}n:${app.id}:${id}`;
+    const attribution = { appName: app.name, ...(privateSource && { privateSource }) };
     validKeys.add(appKey);
-    for (const news of app.news) validKeys.add(`n:${app.id}:${news.id}`);
+    for (const news of app.news) validKeys.add(newsKey(news.id));
+    if (!verified) continue;
     const release = instant(app.releasedAt);
     if (compare(release, nowInstant) > 0 || (!app.featured && compare(release, cutoff) < 0)) continue;
     // One entry per app: only its latest news inside the window, so two versions of the same app never repeat.
@@ -53,14 +63,14 @@ export function selectOfficialNews(catalog: Catalog, now = Date.now()): { items:
       }),
     );
     if (latest) {
-      const item = mapped.get(`${app.id}:${latest.id}`)!;
-      items.push({ item: { ...item, id: `n:${app.id}:${latest.id}`, appName: app.name }, time: instant(latest.publishedAt) });
+      const item = projectNews(app.id, latest);
+      items.push({ item: { ...item, ...attribution, id: newsKey(latest.id) }, time: instant(latest.publishedAt) });
     } else
       items.push({
         item: {
           id: appKey,
           appId: app.id,
-          appName: app.name,
+          ...attribution,
           badge: t('es', app.featured ? 'news.featured' : 'news.new') as NewsItem['badge'],
           title: app.name,
           text: app.tagline || app.description,

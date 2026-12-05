@@ -10,10 +10,11 @@
 //! the fetching, verifying, parsing, caching and image validation, and tells the main window
 //! with `private-sources-changed` when something it shows may have changed.
 use super::cache::Cache;
+use super::effective;
 use super::images;
 use super::service::{
     self, CheckOutcome, CheckRequest, Clock, Env, ImageWork, PickedFile, REFUSED, Runtime,
-    SourceRow,
+    SourceCatalog, SourceRow,
 };
 use super::system::{SystemFiles, pick_path};
 use crate::config::{ConfigLock, Store};
@@ -66,6 +67,9 @@ struct Context {
     runtime: Arc<Runtime>,
     files: SystemFiles,
     platform: String,
+    /// The ids the official catalog serves here, for the precedence rule; none when its cache is
+    /// missing or unusable.
+    official: Vec<String>,
 }
 
 impl Context {
@@ -76,11 +80,9 @@ impl Context {
         state: &State<'_, PrivateSources>,
     ) -> Result<Self, String> {
         authorize(window.label())?;
-        let root = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| REFUSED.to_owned())?
-            .join("private-sources");
+        let data = app.path().app_data_dir().map_err(|_| REFUSED.to_owned())?;
+        let root = data.join("private-sources");
+        let platform = crate::platform::platform_key().unwrap_or_default();
         Ok(Self {
             store: crate::config::store(app, window)?,
             cache: Cache::new(root.clone()),
@@ -88,7 +90,8 @@ impl Context {
             transport: state.transport.clone(),
             runtime: state.runtime.clone(),
             files: SystemFiles,
-            platform: crate::platform::platform_key().unwrap_or_default(),
+            official: effective::official_ids(&data, &platform),
+            platform,
         })
     }
 
@@ -101,6 +104,7 @@ impl Context {
             cache: &self.cache,
             runtime: &self.runtime,
             platform: &self.platform,
+            official: &self.official,
             clock: Clock::now(),
         }
     }
@@ -168,6 +172,7 @@ pub(crate) fn cleanup_at_start(app: &AppHandle) {
         cache: &cache,
         runtime: &state.runtime,
         platform: "",
+        official: &[],
         clock: Clock::now(),
     };
     if let Err(error) = service::cleanup_orphans(&env) {
@@ -324,6 +329,25 @@ pub(crate) async fn private_app_image(
     blocking(move || {
         let lock = app.state::<ConfigLock>();
         Ok(service::app_image(&context.env(&lock), &app_id, kind))
+    })
+    .await
+}
+
+/// The apps the private sources serve, per source with its state, projected for the catalog view,
+/// "My apps", the news and the widget settings. Only what the precedence rule does not ignore is
+/// listed, in the order the sources were added, and nothing is fetched or changed: the webview
+/// asks again when `private-sources-changed` arrives and when the official catalog has loaded,
+/// because the official ids decide the precedence.
+#[tauri::command]
+pub(crate) async fn private_catalog_apps(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, PrivateSources>,
+) -> Result<Vec<SourceCatalog>, String> {
+    let context = Context::new(&app, &window, &state)?;
+    blocking(move || {
+        let lock = app.state::<ConfigLock>();
+        service::catalog_apps(&context.env(&lock))
     })
     .await
 }

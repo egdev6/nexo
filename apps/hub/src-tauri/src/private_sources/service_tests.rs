@@ -47,6 +47,11 @@ impl World {
     }
 
     fn env(&self) -> Env<'_, FakeNetwork, FakeFiles> {
+        self.env_official(&[])
+    }
+
+    /// The environment while the official catalog serves `official`.
+    fn env_official<'a>(&'a self, official: &'a [String]) -> Env<'a, FakeNetwork, FakeFiles> {
         Env {
             network: &self.network,
             files: &self.files,
@@ -55,6 +60,7 @@ impl World {
             cache: &self.cache,
             runtime: &self.runtime,
             platform: "windows-x86_64",
+            official,
             clock: Clock {
                 unix: self.unix.get(),
                 instant: self.base + self.ahead.get(),
@@ -179,12 +185,16 @@ async fn checking_a_url_source_previews_label_key_date_and_apps_and_stores_nothi
             PreviewApp {
                 id: "example-app".into(),
                 name: "Example App".into(),
-                version: Some("1.0.0".into())
+                version: Some("1.0.0".into()),
+                actions: 2,
+                ignored: None
             },
             PreviewApp {
                 id: "second-app".into(),
                 name: "Second App".into(),
-                version: Some("2.0.0".into())
+                version: Some("2.0.0".into()),
+                actions: 0,
+                ignored: None
             },
         ]
     );
@@ -208,20 +218,20 @@ fn a_preview_warns_about_missing_platform_entries_and_unused_install_fields() {
     .unwrap();
     // Windows: the second app carries install fields that nothing reads in this phase.
     assert_eq!(
-        warnings(&document, "windows-x86_64"),
+        warnings(&document, "windows-x86_64", &Ignored::new()),
         [Warning::InstallFieldsUnused {
             app_id: "with-install-fields".into()
         }]
     );
     // macOS: the first app has an entry without install fields, the second has none for this OS.
     assert_eq!(
-        warnings(&document, "darwin-aarch64"),
+        warnings(&document, "darwin-aarch64", &Ignored::new()),
         [Warning::NoEntryForThisOs {
             app_id: "with-install-fields".into()
         }]
     );
     assert_eq!(
-        warnings(&document, "linux-x86_64"),
+        warnings(&document, "linux-x86_64", &Ignored::new()),
         [
             Warning::NoEntryForThisOs {
                 app_id: "example-app".into()
@@ -231,7 +241,7 @@ fn a_preview_warns_about_missing_platform_entries_and_unused_install_fields() {
             },
         ]
     );
-    let apps = preview_apps(&document, "darwin-aarch64");
+    let apps = preview_apps(&document, "darwin-aarch64", &Ignored::new());
     assert_eq!(apps[0].version.as_deref(), Some("0.9.0"));
     assert_eq!(apps[1].version, None);
     assert_eq!(
@@ -297,12 +307,16 @@ async fn confirming_stores_the_cache_and_the_entry_and_the_source_is_verified() 
             AppSummary {
                 id: "example-app".into(),
                 name: "Example App".into(),
-                version: "1.0.0".into()
+                version: "1.0.0".into(),
+                actions: 2,
+                ignored: None
             },
             AppSummary {
                 id: "second-app".into(),
                 name: "Second App".into(),
-                version: "2.0.0".into()
+                version: "2.0.0".into(),
+                actions: 0,
+                ignored: None
             },
         ]
     );
@@ -1397,6 +1411,7 @@ async fn a_refresh_that_loses_a_race_with_remove_does_not_bring_the_source_back(
                 cache,
                 runtime,
                 platform: "windows-x86_64",
+                official: &[],
                 clock,
             };
             remove(&env, "private-1").unwrap();
@@ -1410,6 +1425,7 @@ async fn a_refresh_that_loses_a_race_with_remove_does_not_bring_the_source_back(
         cache,
         runtime,
         platform: "windows-x86_64",
+        official: &[],
         clock,
     };
     assert_eq!(refresh(&env, "private-1").await.unwrap_err(), NOT_FOUND);
@@ -1952,7 +1968,24 @@ async fn one_sources_failure_never_touches_another_or_the_official_catalog() {
     assert_eq!(world.row("private-1").state, SourceState::Offline);
     assert_eq!(world.row("private-2"), second_before);
     remove(&world.env(), "private-1").unwrap();
-    assert_eq!(world.row("private-2"), second_before);
+    // The second source's own state, copy and key are untouched. Only what the precedence rule
+    // derives follows the data: the apps it lost to the removed source are its own now.
+    let after = world.row("private-2");
+    assert_eq!(
+        after,
+        SourceRow {
+            apps: second_before
+                .apps
+                .iter()
+                .map(|app| AppSummary {
+                    ignored: None,
+                    ..app.clone()
+                })
+                .collect(),
+            warnings: vec![],
+            ..second_before.clone()
+        }
+    );
     assert_eq!(std::fs::read(&official).unwrap(), b"official");
 }
 
@@ -2060,8 +2093,14 @@ async fn the_first_source_that_serves_an_app_owns_its_pictures_with_no_fallback(
         picture(&world, "third-app", Art),
         Some(data(PNG, "image/png"))
     );
-    // Removing the first hands the app to the second, with the second's own picture.
+    // Removing the first hands the app to the second. The second never fetched the pictures of
+    // the apps the rule ignored then (section 4), so its own picture arrives with its next
+    // refresh, which plans them.
     remove(&world.env(), "private-1").unwrap();
+    assert_eq!(picture(&world, "example-app", Icon), None);
+    let again = refreshed(&world, "private-2").await.images.unwrap();
+    serve_pictures(&world, JPEG);
+    sync_pictures(&world, again).await;
     assert_eq!(
         picture(&world, "example-app", Icon),
         Some(data(JPEG, "image/jpeg"))
@@ -2195,6 +2234,7 @@ impl<'a> Parts<'a> {
             cache: self.cache,
             runtime: self.runtime,
             platform: "windows-x86_64",
+            official: &[],
             clock: self.clock,
         }
     }
@@ -2486,4 +2526,555 @@ async fn a_guarded_step_holds_off_a_removal_until_it_is_done() {
     removal.unwrap();
     assert_eq!(world.entries(), Vec::<Value>::new());
     assert!(!world.cache.source_dir("private-1").unwrap().exists());
+}
+
+// ---- the effective catalog: precedence on rows, previews and pictures (section 6) --------------
+
+fn official_ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn studio() -> Provider {
+    Provider::Source {
+        id: "private-1".into(),
+        label: "Studio".into(),
+    }
+}
+
+fn duplicate(app_id: &str, winner: Provider) -> Warning {
+    Warning::DuplicateId {
+        app_id: app_id.into(),
+        winner,
+    }
+}
+
+/// Each app of a row with who owns its id when it is ignored.
+fn ignored_of(row: &SourceRow) -> Vec<(&str, Option<&Provider>)> {
+    row.apps
+        .iter()
+        .map(|app| (app.id.as_str(), app.ignored.as_ref()))
+        .collect()
+}
+
+/// Add a second source from `OTHER_URL`, which serves `doc_2` (example-app, second-app and
+/// third-app), under the label `Tests`.
+async fn add_tests_source(world: &World) {
+    world.network.serve_doc(OTHER_URL, &doc_2());
+    let shown = preview(
+        check(&world.env(), request(OTHER_URL, &key_a()))
+            .await
+            .unwrap(),
+    );
+    confirm(&world.env(), &shown.token, Some("Tests")).unwrap();
+}
+
+#[tokio::test]
+async fn a_row_marks_the_apps_the_official_catalog_provides_and_warns_on_the_losing_source() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    let official = official_ids(&["example-app"]);
+    let rows = list(&world.env_official(&official)).unwrap();
+    let row = &rows[0];
+    assert_eq!(
+        ignored_of(row),
+        [
+            ("example-app", Some(&Provider::Official)),
+            ("second-app", None)
+        ]
+    );
+    assert_eq!(row.warnings, [duplicate("example-app", Provider::Official)]);
+    // "1 de 2": two apps in the catalog, one of them used.
+    assert_eq!(row.apps.len(), 2);
+    assert_eq!(
+        row.apps.iter().filter(|app| app.ignored.is_none()).count(),
+        1
+    );
+    // The state of the source is not touched by an ignored app.
+    assert_eq!(row.state, SourceState::Verified);
+    // What the UI reads.
+    assert_eq!(
+        serde_json::to_value(&row.apps).unwrap(),
+        json!([
+            {"id": "example-app", "name": "Example App", "version": "1.0.0", "actions": 2,
+             "ignored": {"kind": "official"}},
+            {"id": "second-app", "name": "Second App", "version": "2.0.0", "actions": 0,
+             "ignored": null}
+        ])
+    );
+    assert_eq!(
+        serde_json::to_value(&row.warnings).unwrap(),
+        json!([{"kind": "duplicateId", "appId": "example-app", "winner": {"kind": "official"}}])
+    );
+    // Without a duplicate there is no warning.
+    assert_eq!(world.row("private-1").warnings, []);
+}
+
+#[tokio::test]
+async fn a_later_source_loses_to_the_earlier_one_and_its_warning_names_the_winner() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    add_tests_source(&world).await;
+    let rows = list(&world.env()).unwrap();
+    // The first source added keeps everything it lists.
+    assert_eq!(
+        ignored_of(&rows[0]),
+        [("example-app", None), ("second-app", None)]
+    );
+    assert_eq!(rows[0].warnings, []);
+    // The second serves only what the first does not list, and says who owns the rest.
+    assert_eq!(
+        ignored_of(&rows[1]),
+        [
+            ("example-app", Some(&studio())),
+            ("second-app", Some(&studio())),
+            ("third-app", None)
+        ]
+    );
+    assert_eq!(
+        rows[1].warnings,
+        [
+            duplicate("example-app", studio()),
+            duplicate("second-app", studio())
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&rows[1].warnings[0]).unwrap(),
+        json!({"kind": "duplicateId", "appId": "example-app",
+               "winner": {"kind": "source", "id": "private-1", "label": "Studio"}})
+    );
+    // The official catalog outranks both.
+    let official = official_ids(&["second-app"]);
+    let rows = list(&world.env_official(&official)).unwrap();
+    assert_eq!(
+        ignored_of(&rows[1]),
+        [
+            ("example-app", Some(&studio())),
+            ("second-app", Some(&Provider::Official)),
+            ("third-app", None)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_rule_is_evaluated_at_every_listing_and_never_stored() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    let config = world.config();
+    let copy = world.copy_text("private-1", &key_a()).unwrap();
+    for (official, ignored) in [
+        (official_ids(&[]), 0),
+        (official_ids(&["example-app", "second-app"]), 2),
+        (official_ids(&[]), 0),
+        (official_ids(&["second-app"]), 1),
+    ] {
+        let rows = list(&world.env_official(&official)).unwrap();
+        assert_eq!(
+            rows[0]
+                .apps
+                .iter()
+                .filter(|app| app.ignored.is_some())
+                .count(),
+            ignored,
+            "{official:?}"
+        );
+        assert_eq!(rows[0].warnings.len(), ignored, "{official:?}");
+    }
+    // Nothing about it reached the configuration or the cached copy.
+    assert_eq!(world.config(), config);
+    assert_eq!(world.copy_text("private-1", &key_a()).unwrap(), copy);
+}
+
+#[tokio::test]
+async fn a_row_returned_by_confirm_and_refresh_carries_the_rule_too() {
+    let world = World::new();
+    world.serve(&doc_1());
+    let official = official_ids(&["example-app"]);
+    let shown = preview(
+        check(&world.env_official(&official), request(URL, &key_a()))
+            .await
+            .unwrap(),
+    );
+    let done = confirm(&world.env_official(&official), &shown.token, Some("Studio")).unwrap();
+    assert_eq!(
+        ignored_of(&done.row),
+        [
+            ("example-app", Some(&Provider::Official)),
+            ("second-app", None)
+        ]
+    );
+    let again = refresh(&world.env_official(&official), "private-1")
+        .await
+        .unwrap();
+    assert_eq!(ignored_of(&again.row), ignored_of(&done.row));
+    assert_eq!(
+        again.row.warnings,
+        [duplicate("example-app", Provider::Official)]
+    );
+}
+
+#[tokio::test]
+async fn a_preview_names_the_winner_of_every_id_the_new_source_repeats_and_stores_nothing() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    world.network.serve_doc(OTHER_URL, &doc_2());
+    let official = official_ids(&["example-app"]);
+    let config = world.config();
+    world.network.clear_requests();
+    let shown = preview(
+        check(&world.env_official(&official), request(OTHER_URL, &key_a()))
+            .await
+            .unwrap(),
+    );
+    // A new source goes last, so it loses to the official catalog and to every source before it.
+    assert_eq!(
+        shown
+            .apps
+            .iter()
+            .map(|app| (app.id.as_str(), app.ignored.clone(), app.actions))
+            .collect::<Vec<_>>(),
+        [
+            ("example-app", Some(Provider::Official), 2),
+            ("second-app", Some(studio()), 0),
+            ("third-app", None, 0)
+        ]
+    );
+    assert_eq!(
+        shown.warnings,
+        [
+            duplicate("example-app", Provider::Official),
+            duplicate("second-app", studio())
+        ]
+    );
+    // It only fetched the two files and stored nothing.
+    assert_eq!(world.config(), config);
+    assert_eq!(world.entries().len(), 1);
+    let mut requests = world.network.requests();
+    requests.sort();
+    assert_eq!(
+        requests,
+        [OTHER_URL, &format!("{OTHER_URL}.sig")] as [&str; 2]
+    );
+    // Without the official ids the new source still loses to Studio on the two ids they share.
+    let clean = preview(
+        check(&world.env(), request(OTHER_URL, &key_a()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        clean.warnings,
+        [
+            duplicate("example-app", studio()),
+            duplicate("second-app", studio())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_key_review_judges_the_new_copy_at_the_sources_own_place() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    add_tests_source(&world).await;
+    // The second source's copy, signed by the rotated key, judged after Studio.
+    world.network.serve_doc(OTHER_URL, &doc_2_key_b());
+    let shown = preview(
+        check(&world.env(), review("private-2", &key_b()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        shown
+            .apps
+            .iter()
+            .map(|app| (app.id.as_str(), app.ignored.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("example-app", Some(studio())),
+            ("second-app", Some(studio())),
+            ("third-app", None)
+        ]
+    );
+    assert_eq!(
+        shown.warnings,
+        [
+            duplicate("example-app", studio()),
+            duplicate("second-app", studio())
+        ]
+    );
+    // The first source is first: whatever the second lists, it loses nothing.
+    world.network.serve_doc(URL, &doc_2_key_b());
+    let shown = preview(
+        check(&world.env(), review("private-1", &key_b()))
+            .await
+            .unwrap(),
+    );
+    assert!(shown.apps.iter().all(|app| app.ignored.is_none()));
+    assert_eq!(shown.warnings, []);
+}
+
+#[tokio::test]
+async fn no_picture_is_planned_for_an_app_the_rule_ignores_and_it_returns_with_the_app() {
+    use images::Kind::{Art, Icon};
+    let world = World::new();
+    world.serve(&doc_1());
+    let official = official_ids(&["example-app"]);
+    let shown = preview(
+        check(&world.env_official(&official), request(URL, &key_a()))
+            .await
+            .unwrap(),
+    );
+    let work = confirm(&world.env_official(&official), &shown.token, Some("Studio"))
+        .unwrap()
+        .images
+        .unwrap();
+    // Only the app that is used asks for its picture: no request goes to the host an ignored app
+    // names.
+    assert_eq!(
+        work.jobs
+            .iter()
+            .map(|job| (job.app_id.as_str(), job.kind))
+            .collect::<Vec<_>>(),
+        [("second-app", Icon)]
+    );
+    serve_pictures(&world, PNG);
+    world.network.clear_requests();
+    sync_pictures(&world, work).await;
+    assert_eq!(world.network.requests(), [SECOND_ICON_URL]);
+    // When the official catalog drops the id, the next refresh plans the app's pictures.
+    let back = refresh(&world.env(), "private-1")
+        .await
+        .unwrap()
+        .images
+        .unwrap();
+    assert_eq!(
+        back.jobs
+            .iter()
+            .map(|job| (job.app_id.as_str(), job.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("example-app", Icon),
+            ("example-app", Art),
+            ("second-app", Icon)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_picture_is_never_served_for_an_id_the_official_catalog_provides() {
+    use images::Kind::{Art, Icon};
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Studio").await;
+    serve_pictures(&world, PNG);
+    sync_pictures(&world, work).await;
+    assert_eq!(
+        picture(&world, "example-app", Icon),
+        Some(data(PNG, "image/png"))
+    );
+    // The official catalog now provides the id: the private entry is ignored whole, pictures
+    // included, though its files are still cached.
+    let official = official_ids(&["example-app"]);
+    let env = world.env_official(&official);
+    assert_eq!(app_image(&env, "example-app", Icon), None);
+    assert_eq!(app_image(&env, "example-app", Art), None);
+    assert_eq!(
+        app_image(&env, "second-app", Icon),
+        Some(data(JPEG, "image/jpeg"))
+    );
+}
+
+// ---- the private apps, for the webview ---------------------------------------------------------
+
+fn second_app_json() -> Value {
+    json!({
+        "id": "second-app", "name": "Second App", "tagline": "Another private app",
+        "description": "Second App is a fictional private app used only by tests.",
+        "tags": ["Test"], "integrationLevel": "full", "version": "2.0.0",
+        "releasedAt": "2026-11-20T08:00:00Z", "featured": false,
+        "news": [], "actions": [], "hasIcon": true, "hasArt": false
+    })
+}
+
+fn example_app_json() -> Value {
+    json!({
+        "id": "example-app", "name": "Example App", "tagline": "A private app",
+        "description": "Example App is a fictional private app used only by tests.",
+        "tags": ["Test"], "integrationLevel": "full", "version": "1.0.0",
+        "releasedAt": "2026-11-20T08:00:00Z", "featured": false,
+        "news": [{"id": "release", "title": "Example release", "text": "A fictional release.",
+                  "publishedAt": "2026-11-20T08:00:00Z", "kind": "new"}],
+        "actions": [{"id": "new-capture", "label": "New capture", "icon": "camera"},
+                    {"id": "pause", "label": "Pause"}],
+        "hasIcon": true, "hasArt": true
+    })
+}
+
+#[tokio::test]
+async fn the_private_apps_are_listed_per_source_with_its_state_in_the_shape_the_webview_reads() {
+    let world = World::new();
+    assert_eq!(catalog_apps(&world.env()).unwrap(), vec![]);
+    add(&world, "Studio").await;
+    assert_eq!(
+        serde_json::to_value(catalog_apps(&world.env()).unwrap()).unwrap(),
+        json!([{
+            "sourceId": "private-1",
+            "label": "Studio",
+            "state": {"kind": "verified"},
+            "apps": [example_app_json(), second_app_json()]
+        }])
+    );
+}
+
+#[tokio::test]
+async fn the_private_apps_leave_out_what_the_precedence_rule_ignores() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    add_tests_source(&world).await;
+    let sources = catalog_apps(&world.env()).unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|source| {
+                (
+                    source.source_id.as_str(),
+                    source
+                        .apps
+                        .iter()
+                        .map(|app| app.id.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        [
+            ("private-1", vec!["example-app", "second-app"]),
+            ("private-2", vec!["third-app"])
+        ]
+    );
+    // And the official catalog takes precedence over both.
+    let official = official_ids(&["example-app", "third-app"]);
+    let sources = catalog_apps(&world.env_official(&official)).unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|source| source
+                .apps
+                .iter()
+                .map(|app| app.id.as_str())
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [vec!["second-app"], Vec::<&str>::new()]
+    );
+    // A source that serves nothing is still listed: the catalog view needs its state.
+    assert_eq!(sources[1].label, "Tests");
+    assert_eq!(sources[1].state, SourceState::Verified);
+}
+
+#[tokio::test]
+async fn a_source_with_no_copy_has_no_apps_and_a_failing_one_keeps_serving_its_copy() {
+    let world = World::new();
+    add(&world, "Studio").await;
+    // A signature by another key: the document is ignored and the copy keeps serving, with the
+    // warning in the state.
+    world.serve(&doc_1_key_b());
+    refreshed(&world, "private-1").await;
+    let sources = catalog_apps(&world.env()).unwrap();
+    assert!(matches!(sources[0].state, SourceState::KeyChanged { .. }));
+    assert_eq!(sources[0].apps.len(), 2);
+    // The copy is lost: never loaded, so no apps.
+    std::fs::remove_file(
+        world
+            .cache
+            .source_dir("private-1")
+            .unwrap()
+            .join("cache.json"),
+    )
+    .unwrap();
+    let sources = catalog_apps(&world.env()).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].apps, vec![]);
+    assert_eq!(sources[0].label, "Studio");
+}
+
+#[test]
+fn an_app_is_projected_for_the_webview_without_install_fields_or_picture_addresses() {
+    let document = nexo_catalog::parse_private_catalog_v5(include_str!(
+        "../../../../../crates/nexo-catalog/fixtures/private-v5.json"
+    ))
+    .unwrap();
+    let views: Vec<Value> = project_private_catalog_v5(&document, "windows-x86_64")
+        .apps
+        .iter()
+        .map(|app| serde_json::to_value(app_view(app)).unwrap())
+        .collect();
+    assert_eq!(
+        views[0],
+        json!({
+            "id": "example-app", "name": "Example App", "tagline": "A private app",
+            "description": "Listed, detected and opened by Nexo.",
+            "tags": ["Example", "Private"], "integrationLevel": "full", "version": "1.0.0",
+            "releasedAt": "2026-11-20T08:00:00Z", "featured": true,
+            "links": {"youtube": "https://youtube.com/@example"},
+            "news": [{"id": "release", "title": "Example release",
+                      "text": "A fictional release announcement.",
+                      "publishedAt": "2026-11-20T08:00:00Z", "kind": "new"}],
+            "actions": [{"id": "new-capture", "label": "New capture", "icon": "camera",
+                         "group": "Capture"},
+                        {"id": "pause", "label": "Pause"}],
+            "hasIcon": true, "hasArt": true
+        })
+    );
+    assert_eq!(
+        views[1],
+        json!({
+            "id": "with-install-fields", "name": "Install Fields",
+            "tagline": "Carries install fields nothing reads yet",
+            "description": "The install fields are checked but not consumed in this phase.",
+            "tags": [], "integrationLevel": "update", "version": "1.2.3",
+            "releasedAt": "2026-11-25T08:00:00Z", "featured": false,
+            "news": [], "actions": [], "hasIcon": true, "hasArt": false
+        })
+    );
+    // No install field, detection hint or picture address ever reaches the webview.
+    let text = serde_json::to_string(&views).unwrap();
+    for forbidden in [
+        "installerUrl",
+        "latestJsonUrl",
+        "updaterPublicKey",
+        "downloads.example.com",
+        "iconUrl",
+        "artUrl",
+        "example.com/nexo",
+        "detection",
+        "displayName",
+        "executableRelativePath",
+    ] {
+        assert!(!text.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[tokio::test]
+async fn removing_a_source_takes_its_apps_out_of_what_the_webview_reads_and_spares_linked_local_apps()
+ {
+    let world = World::new();
+    add(&world, "Studio").await;
+    // A local app linked by protocol id to one of the source's apps, in the same configuration.
+    let mut config = world.config();
+    config["localApps"] = json!([{
+        "id": "manual-1", "name": "My Second", "executable": "C:\\Apps\\Second.exe",
+        "protocolId": "second-app"
+    }]);
+    world.write_config(&config);
+    assert_eq!(catalog_apps(&world.env()).unwrap().len(), 1);
+    remove(&world.env(), "private-1").unwrap();
+    // The source and its apps are gone from the private catalog and from the effective one.
+    assert_eq!(catalog_apps(&world.env()).unwrap(), vec![]);
+    let effective = effective::Effective::build(
+        Err("nexo.appNoCatalog".into()),
+        &world.cache,
+        "windows-x86_64",
+        effective::stored(&world.store),
+    );
+    assert!(effective.apps.is_empty());
+    assert!(!world.cache.source_dir("private-1").unwrap().exists());
+    // The linked local app is exactly as it was.
+    assert_eq!(world.config()["localApps"], config["localApps"]);
+    assert_eq!(world.config()["version"], 4);
 }

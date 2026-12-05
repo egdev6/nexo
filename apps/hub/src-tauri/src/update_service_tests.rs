@@ -384,6 +384,24 @@ async fn update_still_refuses_unknown_installation_before_approval() {
 }
 
 #[tokio::test]
+async fn an_app_only_a_private_source_lists_is_never_updated() {
+    // Update selects from the fresh official catalog too: a private app's id is refused before it
+    // is detected, closed, approved or downloaded.
+    let state = State::new();
+    assert_eq!(
+        serde_json::to_value(
+            service(&state)
+                .update_app("criterio", "es", Arc::new(Closer(state.clone())))
+                .await
+        )
+        .unwrap(),
+        json!({"status":"notAvailable"})
+    );
+    assert_eq!(state.events(), ["feed"]);
+    assert_eq!(state.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn absent_key_bad_feed_and_denied_approval_never_download_or_launch() {
     let state = State::new();
     let mut missing = document();

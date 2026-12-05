@@ -685,6 +685,20 @@ async fn unknown_id_and_failed_fresh_feed_refuse_without_download_or_spawn() {
 }
 
 #[tokio::test]
+async fn an_app_only_a_private_source_lists_is_refused_before_anything_runs() {
+    // Private sources feed the read-only paths only. The installer selects from the fresh
+    // official catalog, so an id nobody in it lists (a private app's) is refused before it is
+    // detected, approved, downloaded or launched.
+    let state = State::new(1, 1);
+    assert_eq!(
+        service(&state).install_app("criterio", "en").await,
+        InstallResult::NotAvailable
+    );
+    assert_eq!(state.events(), ["feed"]);
+    assert_eq!(state.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn initial_installed_detection_still_blocks_before_approval() {
     let state = State::new(1, 1);
     state.observe(vec![Detection::Installed { version: None }]);

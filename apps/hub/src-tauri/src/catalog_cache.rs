@@ -9,7 +9,7 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 /// document here, exactly as it ignores any other cache content it cannot validate.
 const CACHE_NAME: &str = "catalog-v4.json";
 
-fn read_cache(directory: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_cache(directory: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(directory.join(CACHE_NAME)) {
         Ok(text) if nexo_catalog::parse_catalog_document(&text).is_ok() => Ok(Some(text)),
         Ok(_) => Ok(None),

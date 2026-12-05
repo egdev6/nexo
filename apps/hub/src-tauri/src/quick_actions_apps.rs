@@ -3,11 +3,19 @@ use std::collections::BTreeMap;
 use crate::{
     config::LocalApp,
     ipc::AppSnapshot,
+    private_sources::effective::{EffectiveApp, Provider},
     quick_actions_menus::{Action, MenuCache},
 };
 use serde::Serialize;
 #[cfg(windows)]
 use tauri::{AppHandle, Manager, WebviewWindow};
+
+/// The private source that lists an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrivateOrigin {
+    pub id: String,
+    pub label: String,
+}
 
 pub(crate) struct CatalogApp {
     pub id: String,
@@ -15,9 +23,12 @@ pub(crate) struct CatalogApp {
     pub launchable: bool,
     pub icon_url: Option<String>,
     pub actions: Option<Vec<nexo_catalog::CatalogAction>>,
+    /// The private source that lists the app; `None` for an app of the official catalog.
+    pub private_source: Option<PrivateOrigin>,
 }
 
 impl CatalogApp {
+    #[cfg(test)]
     pub(crate) fn installed(app: nexo_catalog::CatalogApp, launchable: bool) -> Self {
         Self {
             id: app.id,
@@ -25,6 +36,36 @@ impl CatalogApp {
             launchable,
             icon_url: app.icon_url,
             actions: app.actions,
+            private_source: None,
+        }
+    }
+
+    /// An installed app of the effective catalog. An official app keeps the https address of its
+    /// icon. A private app's icon is the data URL of its cached picture, looked up by source, app
+    /// and the address the catalog wrote; when there is none the row has no icon, because the
+    /// widget must never be handed an address a private catalog chose.
+    pub(crate) fn from_effective(
+        app: EffectiveApp,
+        launchable: bool,
+        private_icon: impl FnOnce(&str, &str, &str) -> Option<String>,
+    ) -> Self {
+        let (private_source, icon_url) = match app.provider {
+            Provider::Official => (None, app.icon_url),
+            Provider::Source { id, label } => {
+                let icon = app
+                    .icon_url
+                    .as_deref()
+                    .and_then(|url| private_icon(&id, &app.id, url));
+                (Some(PrivateOrigin { id, label }), icon)
+            }
+        };
+        Self {
+            id: app.id,
+            name: app.name,
+            launchable,
+            icon_url,
+            actions: app.actions,
+            private_source,
         }
     }
 }
@@ -40,6 +81,7 @@ enum QuickAction {
 #[serde(rename_all = "lowercase")]
 enum Source {
     Catalog,
+    Private,
     Local,
     Connected,
 }
@@ -58,6 +100,11 @@ pub(crate) struct QuickActionsApp {
     actions: Option<Vec<QuickAction>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     seen_at: Option<String>,
+    /// For a private app: the source that lists it, by the id Nexo generated and its label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_label: Option<String>,
     #[serde(skip)]
     local_launch_id: Option<String>,
 }
@@ -84,6 +131,8 @@ impl QuickActionsApp {
             icon_url,
             actions: None,
             seen_at: None,
+            source_id: None,
+            source_label: None,
             local_launch_id: None,
         }
     }
@@ -97,7 +146,8 @@ fn merge_apps(
     local_icon: impl Fn(&str) -> Option<String>,
 ) -> Vec<QuickActionsApp> {
     // Manual apps keep the saved ID for launch and icon lookup even when the
-    // widget uses an explicit protocol ID. Catalog beats local for a shared ID.
+    // widget uses an explicit protocol ID. An installed catalog entry, official or private, beats
+    // local for a shared ID; the effective catalog already holds each ID once.
     let mut apps = BTreeMap::new();
     for app in local {
         let icon_url = app.icon.as_ref().and_then(|_| local_icon(&app.id));
@@ -107,13 +157,22 @@ fn merge_apps(
         apps.insert(id, row);
     }
     for app in catalog {
+        let source = if app.private_source.is_some() {
+            Source::Private
+        } else {
+            Source::Catalog
+        };
         let mut row = QuickActionsApp::new(
             app.id.clone(),
             app.name,
-            Source::Catalog,
+            source,
             app.launchable,
             app.icon_url,
         );
+        if let Some(origin) = app.private_source {
+            row.source_id = Some(origin.id);
+            row.source_label = Some(origin.label);
+        }
         row.actions = app
             .actions
             .map(|actions| actions.into_iter().map(QuickAction::Catalog).collect());
@@ -151,7 +210,7 @@ fn merge_apps(
 async fn read_apps(app: AppHandle, with_local_icons: bool) -> Result<Vec<QuickActionsApp>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app.state::<crate::ipc::Hub>();
-        let catalog = crate::apps::quick_actions_catalog(app.clone(), &hub);
+        let catalog = crate::apps::quick_actions_catalog(app.clone(), &hub, with_local_icons);
         let local = crate::quick_actions::saved_settings(&app).local_apps;
         let connected = hub.snapshot().apps;
         // The list uses only saved local IDs and the same main-window store guard
@@ -196,7 +255,9 @@ async fn launch_target(app: &AppHandle, id: &str) -> Result<QuickActionsApp, Str
 #[cfg(windows)]
 async fn launch(app: AppHandle, target: QuickActionsApp) -> Result<(), String> {
     match target.source {
-        Source::Catalog => {
+        // A private app opens through the same command: it resolves the executable from the
+        // app's own registry detection hint, whichever source lists it.
+        Source::Catalog | Source::Private => {
             crate::apps::open_official_app(app.clone(), target.id, app.state(), app.state())
                 .await
                 .map(|_| ())

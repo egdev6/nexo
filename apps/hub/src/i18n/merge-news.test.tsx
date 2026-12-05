@@ -88,14 +88,14 @@ it.each([
   [
     'es',
     'Mostrar novedades al abrir',
-    'Muestra las novedades del catálogo oficial cada vez que abres el panel.',
+    'Muestra las novedades del catálogo y de las fuentes privadas verificadas al abrir el panel.',
     'Esta aplicación ya no está disponible en el catálogo.',
     'Reintentar catálogo',
   ],
   [
     'en',
     'Show news on opening',
-    'Shows official catalog news whenever you open the panel.',
+    'Shows catalog news and news from verified private sources when you open the panel.',
     'This application is no longer available in the catalog.',
     'Retry catalog',
   ],

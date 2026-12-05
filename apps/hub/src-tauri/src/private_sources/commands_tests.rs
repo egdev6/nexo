@@ -2,7 +2,7 @@ use super::*;
 use crate::quick_actions::{LABEL, authorize_invoke};
 
 /// Every command of this module, by the name the webview invokes.
-const COMMANDS: [&str; 7] = [
+const COMMANDS: [&str; 8] = [
     "private_source_pick_file",
     "private_source_check",
     "private_source_confirm",
@@ -10,6 +10,7 @@ const COMMANDS: [&str; 7] = [
     "private_source_refresh",
     "private_source_remove",
     "private_app_image",
+    "private_catalog_apps",
 ];
 
 #[test]
@@ -205,4 +206,42 @@ fn without_the_windows_dialog_and_disk_file_sources_are_refused_and_the_dialog_f
         Err("nexo.privateSource.dialogFailed".to_owned())
     );
     assert_eq!(SystemFiles.read("C:\\a.json", 10), Err(ReadError::Refused));
+}
+
+#[test]
+fn the_private_catalog_command_only_reads_through_the_service_and_never_writes_or_fetches() {
+    // Normalized: a checkout on Windows may convert line endings.
+    let source = include_str!("commands.rs").replace("\r\n", "\n");
+    let body = command_bodies()
+        .into_iter()
+        .find(|body| body.contains("fn private_catalog_apps("))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(body.contains("service::catalog_apps("));
+    for effect in [
+        "service::refresh",
+        "service::confirm",
+        "service::remove",
+        "service::check",
+        "start_images",
+        "notify(",
+        "pick_path",
+    ] {
+        assert!(!body.contains(effect), "a read must not use `{effect}`");
+    }
+    // It answers with the projection and nothing else: no row, no path, no raw bytes.
+    assert!(body.contains("-> Result<Vec<SourceCatalog>, String>"));
+    assert!(source.contains("SourceCatalog,"));
+}
+
+#[test]
+fn the_main_window_reads_the_private_catalog_and_the_widget_cannot() {
+    // The invoke guard denies the widget before the command runs...
+    assert!(authorize_invoke("main", "private_catalog_apps").is_ok());
+    assert!(authorize_invoke(LABEL, "private_catalog_apps").is_err());
+    // ...and the command still checks the window label itself, so no other window reads it.
+    assert_eq!(authorize("main"), Ok(()));
+    for label in [LABEL, "quick-actions", "other", ""] {
+        assert_eq!(authorize(label), Err(REFUSED.to_owned()), "{label:?}");
+    }
 }

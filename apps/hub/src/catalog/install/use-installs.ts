@@ -133,7 +133,7 @@ export function useCatalogInstalls(enabled: boolean, apps: HubApp[], onRefresh?:
   }, [apps]);
 
   function start(id: string, operation: Operation = 'install') {
-    if (connection !== 'ready' || claims.current.has(id)) return;
+    if (connection !== 'ready' || claims.current.has(id) || !apps.some((app) => app.id === id && app.source === 'official')) return;
     const claim: Claim = { operation, phase: 'fetching', cancelling: false };
     claims.current.set(id, claim);
     put(id, { status: 'running', operation, progress: { id, phase: 'fetching' }, cancelling: false });
