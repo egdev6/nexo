@@ -11,11 +11,12 @@
 
 ## Tasks
 
-- T1 (S1) Signing tool + tests + docs — worker — status: in progress
-- T2 (S3) Icons PR in egdev6/nexo-catalog — parent — status: done (PR open)
+- T1 (S1) Signing tool + tests + docs — worker mxa7wsju-11-ne09 — commit 76291f5 — status: done
+- T2 (S3) Icons PR in egdev6/nexo-catalog — parent — status: done (egdev6/nexo-catalog#28 merged 591639f; Pages serves both icons byte-identical)
 - T3 (S2, S4) Maintainer generates the key and signs the real local catalog — maintainer + parent — status: pending (after T1, T2)
 - T4 End-to-end check in Nexo, close #122 — status: pending
 
 ## Log
 
 - L1 (user): "si" to publish the #122 plan, start phases 1-2 and read icons from /home/egdev/proyectos/cadencia and /home/egdev/proyectos/criterio. Plan published (#122 comment), #122 in progress (egdev6), index row "en curso". Icons: Cadencia desktop/src-tauri/icons/client.png (256×256) downscaled to 128×128 with ffmpeg lanczos; Criterio desktop/src-tauri/icons/128x128.png as is.
+- L2: Tool `nexo-private-catalog` (crates/nexo-catalog/src/bin): check / sign [--last] / verify; reuses parse_private_catalog_v5 and minisign-verify (only the Tauri wire-format adapter duplicated, to keep the crate free of hub code); signing rewrites only generatedAt (byte-preserving), refuses non-advancing timestamps (default reference catalog.json.previous; an existing .sig without a reference is refused), passes the key only through the Tauri subprocess environment. 11 unit tests RED→GREEN; workspace 687 tests. Parent real end-to-end with a throwaway key kept only in environment variables: check (2 apps, 14 actions) → sign via the real Tauri CLI → verify with the right key OK → tampered file rejected → `--last 2030-01-01T00:00:00Z` refused with exit 1, catalog unchanged, no .sig written. Docs: docs/private-catalog.md (generate key, check/sign/verify, publish and pin, update and rotate).
