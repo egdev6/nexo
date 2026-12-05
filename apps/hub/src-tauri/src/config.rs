@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const VERSION: u64 = 4;
+#[cfg(any(windows, test))]
+const PRIVATE_SOURCES_KEY: &str = "privateSources";
 const MAX_QUICK_ACTIONS_ENTRIES: usize = 64;
 const MAX_QUICK_ACTIONS_ID_CHARS: usize = 128;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -552,6 +554,46 @@ impl Store {
                 .as_array_mut()
                 .ok_or("nexo.local.refused")?;
             change(entries, settings)
+        })
+        .map(|(_, result)| result)
+    }
+
+    /// The raw `privateSources` array exactly as stored (docs/private-sources.md section 5).
+    ///
+    /// It is a sibling of `sources`, not a field of [`Settings`]: no generic save can read or
+    /// change it, `Patch` rejects it as an unknown field and `patch_with` re-inserts only the
+    /// keys of `Settings`. A missing file, key or a value that is not an array reads as empty; a
+    /// corrupt, unreadable or newer file is an error, as for local apps. Nothing is written.
+    #[cfg(any(windows, test))]
+    pub(crate) fn private_sources_raw(&self) -> Result<Vec<Value>, String> {
+        match self.document() {
+            Ok(map) => Ok(map
+                .get(PRIVATE_SOURCES_KEY)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()),
+            Err(FileState::Missing) => Ok(Vec::new()),
+            Err(state) => Err(save_state_error(state)),
+        }
+    }
+
+    /// Change the raw `privateSources` array in the same read-modify-write as every config edit.
+    ///
+    /// The version stays 4 and every other key is kept as stored, so an older Nexo, which does not
+    /// know the key, keeps it through its own saves. An array this version does not understand is
+    /// refused rather than overwritten, and an `Err` from `change` writes nothing.
+    #[cfg(any(windows, test))]
+    pub(crate) fn mutate_private_sources<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Value>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.patch_with(Patch::default(), |map, _| {
+            let entries = map
+                .entry(PRIVATE_SOURCES_KEY)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("nexo.privateSource.refused")?;
+            change(entries)
         })
         .map(|(_, result)| result)
     }

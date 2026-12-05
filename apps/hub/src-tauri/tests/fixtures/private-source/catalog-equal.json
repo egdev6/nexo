@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 5,
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "apps": [
+    {
+      "id": "example-app",
+      "name": "Example App",
+      "tagline": "Same instant, other words",
+      "description": "Example App is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "iconUrl": "https://images.example.com/example-app/icon.png",
+      "artUrl": "https://images.example.com/example-app/art.webp",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [
+        {
+          "id": "release",
+          "title": "Example release",
+          "text": "A fictional release.",
+          "publishedAt": "2026-11-20T08:00:00Z",
+          "kind": "new"
+        }
+      ],
+      "actions": [
+        {
+          "id": "new-capture",
+          "label": "New capture",
+          "icon": "camera"
+        },
+        {
+          "id": "pause",
+          "label": "Pause"
+        }
+      ],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "1.0.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Example App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "example-app.exe"
+          }
+        }
+      }
+    },
+    {
+      "id": "second-app",
+      "name": "Second App",
+      "tagline": "Another private app",
+      "description": "Second App is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "iconUrl": "https://images.example.com/second-app/icon.jpg",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "2.0.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Second App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "second-app.exe"
+          }
+        }
+      }
+    }
+  ]
+}

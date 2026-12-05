@@ -3,6 +3,8 @@ mod apps;
 mod catalog_cache;
 mod config;
 mod i18n;
+#[cfg(any(windows, test))]
+mod image_formats;
 pub mod install_approval;
 #[cfg(test)]
 mod install_approval_tests;
@@ -31,6 +33,8 @@ mod local_apps;
 mod open_external;
 mod platform;
 mod position;
+#[cfg(any(windows, test))]
+mod private_sources;
 mod quick_actions;
 #[cfg(any(windows, test))]
 mod quick_actions_apps;
@@ -759,6 +763,11 @@ pub fn run() {
         .manage(hub)
         .manage(runtime::Routes::default())
         .manage(local_apps::windows::SelectionState::default())
+        .manage(
+            private_sources::commands::PrivateSources::new().unwrap_or_else(|error| {
+                startup_log::fail(&format!("private sources HTTP client: {error}"))
+            }),
+        )
         .invoke_handler(quick_actions::restrict_invokes(tauri::generate_handler![
             self_update::app_version,
             self_update::self_update_check,
@@ -808,6 +817,13 @@ pub fn run() {
             local_apps::windows::local_app_pick_icon,
             local_apps::windows::local_app_icon,
             local_apps::windows::local_app_open,
+            private_sources::commands::private_source_pick_file,
+            private_sources::commands::private_source_check,
+            private_sources::commands::private_source_confirm,
+            private_sources::commands::private_source_list,
+            private_sources::commands::private_source_refresh,
+            private_sources::commands::private_source_remove,
+            private_sources::commands::private_app_image,
             runtime::hub_only_exit
         ]));
     #[cfg(not(windows))]
@@ -895,6 +911,10 @@ pub fn run() {
             {
                 eprintln!("Could not clean stale installer workspaces");
             }
+            // Directories of private sources that no entry owns (an add or a removal that
+            // stopped half way) are deleted at start.
+            #[cfg(windows)]
+            private_sources::commands::cleanup_at_start(app.handle());
             let window_config = app
                 .config()
                 .app

@@ -1176,3 +1176,208 @@ fn vp_generic_patch_cannot_set_locations_and_keeps_v2_bytes() {
     let saved = f.store.patch(Patch::default()).unwrap();
     assert_eq!(saved.news_visit.unwrap().seen_keys, vec!["a".to_string()]);
 }
+
+// ---- privateSources (docs/private-sources.md section 5) ---------------------------------------
+
+/// What a newer Nexo, or this one, might have stored: valid entries, an entry this version
+/// ignores, one with fields it does not know, and one that is not even an object.
+fn private_sources_document() -> serde_json::Value {
+    serde_json::json!({
+        "version": 4,
+        "language": "en",
+        "unknown": 42,
+        "sources": [{"id": "official", "label": "Official", "kind": "official", "metadata": {"keep": 1}}],
+        "localApps": [{"id": "manual-1", "name": "App", "executable": "C:\\App.exe", "note": "kept"}],
+        "privateSources": [
+            {"id": "private-1", "label": "Mine", "location": {"type": "url", "value": "https://example.com/catalog.json"},
+             "publicKey": "key", "keyId": "A49EF4746FA6E6D7", "addedAt": "2026-12-01T09:30:00Z", "futureField": {"a": [1, 2]}},
+            {"id": "private-2", "label": "Newer kind", "location": {"type": "s3", "value": "bucket"}},
+            "not even an object",
+            7
+        ]
+    })
+}
+
+#[test]
+fn private_sources_is_not_a_setting_and_a_settings_patch_cannot_carry_it() {
+    use serde_json::json;
+    for field in [
+        json!({"privateSources": []}),
+        json!({"privateSources": [{"id": "private-1"}]}),
+        json!({"private_sources": []}),
+    ] {
+        assert!(
+            serde_json::from_value::<Patch>(field.clone()).is_err(),
+            "{field}"
+        );
+    }
+    let f = Fixture::new();
+    f.write(&private_sources_document().to_string());
+    let settings = serde_json::to_value(f.store.read().settings).unwrap();
+    assert!(settings.get("privateSources").is_none());
+    assert!(settings.get("private_sources").is_none());
+}
+
+#[test]
+fn settings_patches_preserve_the_raw_private_sources_array_byte_for_byte() {
+    use serde_json::json;
+    let original = private_sources_document();
+    let patches = [
+        json!({}),
+        json!({"language": "es"}),
+        json!({"compact": true, "opacity": 50, "blur": 10}),
+        json!({"hideLocalApps": true, "quickActionsMode": "hold", "quickActionsScale": 125}),
+        json!({"firstRunComplete": true}),
+        json!({"sources": [{"id": "official", "label": "Renamed", "kind": "official"}]}),
+        json!({"newsVisit": {"lastVisitAt": "2026-12-01T00:00:00Z", "seenKeys": ["a"]}}),
+        json!({"quickActionsApps": [{"id": "app", "enabled": true, "disabledActions": []}]}),
+    ];
+    for patch in patches {
+        let f = Fixture::new();
+        f.write(&original.to_string());
+        f.store
+            .patch(serde_json::from_value(patch.clone()).unwrap())
+            .unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&f.raw()).unwrap();
+        assert_eq!(raw["privateSources"], original["privateSources"], "{patch}");
+        assert_eq!(raw["version"], 4, "config stays at version 4: {patch}");
+        assert_eq!(raw["unknown"], 42, "{patch}");
+    }
+}
+
+#[test]
+fn a_rejected_sources_patch_leaves_the_private_sources_untouched() {
+    use serde_json::json;
+    let f = Fixture::new();
+    f.write(&private_sources_document().to_string());
+    let before = f.raw();
+    // `sources` only ever holds the official entry; the private ones are not reachable through it.
+    let patch = json!({"sources": [
+        {"id": "private-1", "label": "Mine", "kind": "private", "location": "https://evil.example/catalog.json"}
+    ]});
+    let saved = f.store.patch(serde_json::from_value(patch).unwrap());
+    assert_eq!(saved, Err("nexo.config.sourceSelectionRequired".into()));
+    assert_eq!(f.raw(), before);
+}
+
+#[test]
+fn private_sources_raw_reads_the_array_as_stored_and_never_writes() {
+    use serde_json::json;
+    let f = Fixture::new();
+    assert_eq!(f.store.private_sources_raw(), Ok(vec![]));
+    assert!(!f.path().exists());
+    for (document, expected) in [
+        (json!({"version": 4}), json!([])),
+        (json!({"version": 4, "privateSources": []}), json!([])),
+        (json!({"version": 4, "privateSources": "oops"}), json!([])),
+        (json!({"version": 4, "privateSources": {"a": 1}}), json!([])),
+        (
+            private_sources_document(),
+            private_sources_document()["privateSources"].clone(),
+        ),
+    ] {
+        f.write(&document.to_string());
+        let before = f.raw();
+        assert_eq!(
+            serde_json::Value::Array(f.store.private_sources_raw().unwrap()),
+            expected,
+            "{document}"
+        );
+        assert_eq!(f.raw(), before);
+    }
+    for (text, code) in [
+        ("{ broken", "nexo.config.save.corrupt"),
+        (
+            r#"{"version":5,"privateSources":[]}"#,
+            "nexo.config.save.future",
+        ),
+    ] {
+        f.write(text);
+        assert_eq!(f.store.private_sources_raw(), Err(code.into()));
+        assert_eq!(f.raw(), text);
+    }
+}
+
+#[test]
+fn mutating_private_sources_changes_only_that_array_and_keeps_config_at_version_4() {
+    use serde_json::json;
+    let original = private_sources_document();
+    let f = Fixture::new();
+    f.write(&original.to_string());
+    let added = json!({"id": "private-3", "label": "Third"});
+    let count = f
+        .store
+        .mutate_private_sources(|entries| {
+            entries.push(added.clone());
+            Ok(entries.len())
+        })
+        .unwrap();
+    assert_eq!(count, 5);
+    // As for every save, known settings are filled in; what matters is that the array grew by
+    // exactly the new entry and that nothing else the file held was touched.
+    let raw: serde_json::Value = serde_json::from_str(&f.raw()).unwrap();
+    let mut expected = original["privateSources"].clone();
+    expected.as_array_mut().unwrap().push(added);
+    assert_eq!(raw["privateSources"], expected);
+    for key in ["unknown", "localApps", "sources", "language"] {
+        assert_eq!(raw[key], original[key], "{key}");
+    }
+    assert_eq!(raw["version"], 4);
+
+    // Removing keeps every other entry, including the ones this version ignores.
+    f.store
+        .mutate_private_sources(|entries| {
+            entries.retain(|entry| entry.get("id").and_then(|id| id.as_str()) != Some("private-1"));
+            Ok(())
+        })
+        .unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&f.raw()).unwrap();
+    assert_eq!(raw["privateSources"].as_array().unwrap().len(), 4);
+    assert_eq!(raw["privateSources"][0]["id"], "private-2");
+    assert_eq!(raw["localApps"], original["localApps"]);
+    assert_eq!(raw["sources"], original["sources"]);
+    assert_eq!(raw["version"], 4);
+}
+
+#[test]
+fn mutating_creates_the_array_and_a_failed_change_writes_nothing() {
+    use serde_json::json;
+    let f = Fixture::new();
+    f.store
+        .mutate_private_sources(|entries| {
+            entries.push(json!({"id": "private-1"}));
+            Ok(())
+        })
+        .unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&f.raw()).unwrap();
+    assert_eq!(raw["privateSources"], json!([{"id": "private-1"}]));
+    assert_eq!(raw["version"], 4);
+
+    let before = f.raw();
+    assert_eq!(
+        f.store.mutate_private_sources::<()>(|entries| {
+            entries.clear();
+            Err("nexo.privateSource.refused".into())
+        }),
+        Err("nexo.privateSource.refused".into())
+    );
+    assert_eq!(f.raw(), before);
+
+    // An array this version does not understand is never overwritten.
+    f.write(r#"{"version":4,"privateSources":"oops"}"#);
+    let before = f.raw();
+    assert_eq!(
+        f.store.mutate_private_sources(|_| Ok(())),
+        Err("nexo.privateSource.refused".into())
+    );
+    assert_eq!(f.raw(), before);
+
+    for (text, code) in [
+        ("{ broken", "nexo.config.save.corrupt"),
+        (r#"{"version":5}"#, "nexo.config.save.future"),
+    ] {
+        f.write(text);
+        assert_eq!(f.store.mutate_private_sources(|_| Ok(())), Err(code.into()));
+        assert_eq!(f.raw(), text);
+    }
+}

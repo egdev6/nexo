@@ -23,7 +23,7 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub(crate) struct SelectionState(Mutex<PendingSelections>);
 
-struct SystemFs;
+pub(crate) struct SystemFs;
 impl ExecutableFs for SystemFs {
     fn fixed_disk(&self, root: &str) -> bool {
         let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
