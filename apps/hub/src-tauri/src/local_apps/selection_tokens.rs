@@ -46,7 +46,7 @@ pub(super) struct PendingSelections {
     icon: Option<Pending<IconBytes>>,
 }
 
-fn random_token() -> Result<String, String> {
+pub(crate) fn random_token() -> Result<String, String> {
     let mut bytes = [0_u8; 16];
     rustls::crypto::ring::default_provider()
         .secure_random

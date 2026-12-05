@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 5,
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "apps": [
+    {
+      "id": "example-app",
+      "name": "Example App",
+      "tagline": "A private app",
+      "description": "Listed, detected and opened by Nexo.",
+      "tags": [
+        "Example",
+        "Private"
+      ],
+      "iconUrl": "https://example.com/nexo/example-app.png",
+      "artUrl": "https://example.com/nexo/example-app-art.webp",
+      "integrationLevel": "full",
+      "featured": true,
+      "links": {
+        "youtube": "https://youtube.com/@example"
+      },
+      "news": [
+        {
+          "id": "release",
+          "title": "Example release",
+          "text": "A fictional release announcement.",
+          "publishedAt": "2026-11-20T08:00:00Z",
+          "kind": "new"
+        }
+      ],
+      "actions": [
+        {
+          "id": "new-capture",
+          "label": "New capture",
+          "icon": "camera",
+          "group": "Capture"
+        },
+        {
+          "id": "pause",
+          "label": "Pause"
+        }
+      ],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "1.0.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Example App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "example-app.exe"
+          }
+        },
+        "darwin-aarch64": {
+          "version": "0.9.0",
+          "releasedAt": "2026-11-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "with-install-fields",
+      "name": "Install Fields",
+      "tagline": "Carries install fields nothing reads yet",
+      "description": "The install fields are checked but not consumed in this phase.",
+      "tags": [],
+      "iconUrl": "https://example.com/nexo/install-fields.png",
+      "integrationLevel": "update",
+      "featured": false,
+      "news": [],
+      "platforms": {
+        "windows-x86_64": {
+          "installerUrl": "https://downloads.example.com/private/install-fields_1.2.3_x64-setup.exe",
+          "latestJsonUrl": "https://downloads.example.com/private/latest.json",
+          "version": "1.2.3",
+          "releasedAt": "2026-11-25T08:00:00Z",
+          "updaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2RkFBNEZCQjUwNTQxMDAKUldRQVFRVzErNlQ2UnJmZTl1MVpMWk9sUE82Skx0ZFRDZHFoNDRjTWlwU0NNYkJ2UzhwT1Z4YWQK",
+          "detection": {
+            "displayName": "Install Fields",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "bin/install-fields.exe"
+          }
+        }
+      }
+    }
+  ]
+}

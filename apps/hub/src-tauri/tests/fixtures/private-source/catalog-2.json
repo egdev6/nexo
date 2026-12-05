@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 5,
+  "generatedAt": "2026-12-02T10:00:00Z",
+  "apps": [
+    {
+      "id": "example-app",
+      "name": "Example App",
+      "tagline": "A private app",
+      "description": "Example App is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "iconUrl": "https://images.example.com/example-app/icon.png",
+      "artUrl": "https://images.example.com/example-app/art.webp",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [
+        {
+          "id": "release",
+          "title": "Example release",
+          "text": "A fictional release.",
+          "publishedAt": "2026-11-20T08:00:00Z",
+          "kind": "new"
+        },
+        {
+          "id": "update-1-1",
+          "title": "Version 1.1",
+          "text": "A fictional update.",
+          "publishedAt": "2026-12-02T09:00:00Z",
+          "kind": "update"
+        }
+      ],
+      "actions": [
+        {
+          "id": "new-capture",
+          "label": "New capture",
+          "icon": "camera"
+        },
+        {
+          "id": "pause",
+          "label": "Pause"
+        }
+      ],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "1.1.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Example App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "example-app.exe"
+          }
+        }
+      }
+    },
+    {
+      "id": "second-app",
+      "name": "Second App",
+      "tagline": "Another private app",
+      "description": "Second App is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "iconUrl": "https://images.example.com/second-app/icon.jpg",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "2.0.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Second App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "second-app.exe"
+          }
+        }
+      }
+    },
+    {
+      "id": "third-app",
+      "name": "Third App",
+      "tagline": "Art only",
+      "description": "Third App is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "artUrl": "https://images.example.com/third-app/art.png",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "0.1.0",
+          "releasedAt": "2026-12-01T00:00:00Z",
+          "detection": {
+            "displayName": "Third App",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "third-app.exe"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -5,6 +5,7 @@ use crate::config::Store;
 use serde_json::json;
 
 pub(super) const MAX_ICON_BYTES: usize = 512 * 1024;
+const MAX_ICON_DIMENSION: u32 = 512;
 
 pub(super) trait IconPicker {
     fn pick_icon(&self) -> Result<Option<String>, String>;
@@ -92,88 +93,6 @@ pub(super) fn managed_name(name: &str) -> bool {
         && matches!(extension, "png" | "ico")
 }
 
-// This checks PNG structure and CRCs, not the compressed pixel stream. The
-// decoder remains outside this boundary; no untrusted data is decompressed here.
-fn valid_png(bytes: &[u8]) -> Option<()> {
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return None;
-    }
-    let mut offset = 8_usize;
-    let mut header = false;
-    let mut palette = false;
-    let mut image_data = false;
-    let mut data_ended = false;
-    let mut data_len = 0_usize;
-    let mut color = 0_u8;
-    loop {
-        let len = u32::from_be_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?)
-            as usize;
-        let kind_start = offset.checked_add(4)?;
-        let data_start = kind_start.checked_add(4)?;
-        let data_end = data_start.checked_add(len)?;
-        let end = data_end.checked_add(4)?;
-        let kind = bytes.get(kind_start..data_start)?;
-        let data = bytes.get(data_start..data_end)?;
-        let checksum = u32::from_be_bytes(bytes.get(data_end..end)?.try_into().ok()?);
-        if !kind.iter().all(u8::is_ascii_alphabetic) || !kind[2].is_ascii_uppercase() {
-            return None;
-        }
-        let mut crc = !0_u32;
-        for byte in kind.iter().chain(data) {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-            }
-        }
-        if !crc != checksum || (!header && kind != b"IHDR") {
-            return None;
-        }
-        if image_data && kind != b"IDAT" {
-            data_ended = true;
-        }
-        match kind {
-            b"IHDR" if !header && len == 13 => {
-                let width = u32::from_be_bytes(data[0..4].try_into().ok()?);
-                let height = u32::from_be_bytes(data[4..8].try_into().ok()?);
-                color = data[9];
-                let valid_depth = match color {
-                    0 => matches!(data[8], 1 | 2 | 4 | 8 | 16),
-                    2 | 4 | 6 => matches!(data[8], 8 | 16),
-                    3 => matches!(data[8], 1 | 2 | 4 | 8),
-                    _ => false,
-                };
-                if !(1..=512).contains(&width)
-                    || !(1..=512).contains(&height)
-                    || !valid_depth
-                    || data[10] != 0
-                    || data[11] != 0
-                    || data[12] > 1
-                {
-                    return None;
-                }
-                header = true;
-            }
-            b"PLTE" if !palette && !image_data && !matches!(color, 0 | 4) => {
-                if len == 0 || len > 768 || !len.is_multiple_of(3) {
-                    return None;
-                }
-                palette = true;
-            }
-            b"IDAT" if !data_ended && (color != 3 || palette) => {
-                image_data = true;
-                data_len = data_len.checked_add(len)?;
-            }
-            b"IEND" if len == 0 && image_data && data_len > 0 && end == bytes.len() => {
-                return Some(());
-            }
-            b"IHDR" | b"PLTE" | b"IDAT" | b"IEND" => return None,
-            _ if kind[0].is_ascii_uppercase() => return None,
-            _ => {}
-        }
-        offset = end;
-    }
-}
-
 // ICO directory dimensions are bytes (zero means 256). Bound both the number
 // of entries and each referenced range; the embedded image is not decoded.
 fn valid_ico(bytes: &[u8]) -> Option<()> {
@@ -204,7 +123,7 @@ fn valid_ico(bytes: &[u8]) -> Option<()> {
 pub(super) fn valid_icon(bytes: &[u8], extension: &str) -> bool {
     bytes.len() <= MAX_ICON_BYTES
         && match extension {
-            "png" => valid_png(bytes).is_some(),
+            "png" => crate::image_formats::png_info(bytes, MAX_ICON_DIMENSION).is_some(),
             "ico" => valid_ico(bytes).is_some(),
             _ => false,
         }
@@ -308,26 +227,7 @@ pub(super) fn icon_data_url(bytes: &[u8], extension: &str) -> Option<String> {
         "ico" => "image/x-icon",
         _ => return None,
     };
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = format!("data:{mime};base64,");
-    for group in bytes.chunks(3) {
-        let a = group[0];
-        let b = group.get(1).copied().unwrap_or(0);
-        let c = group.get(2).copied().unwrap_or(0);
-        output.push(alphabet[usize::from(a >> 2)] as char);
-        output.push(alphabet[usize::from((a & 3) << 4 | b >> 4)] as char);
-        output.push(if group.len() > 1 {
-            alphabet[usize::from((b & 15) << 2 | c >> 6)] as char
-        } else {
-            '='
-        });
-        output.push(if group.len() > 2 {
-            alphabet[usize::from(c & 63)] as char
-        } else {
-            '='
-        });
-    }
-    Some(output)
+    Some(crate::image_formats::data_url(bytes, mime))
 }
 
 pub(super) fn remove_with_icon(store: &Store, fs: &impl IconFs, id: &str) -> Result<(), String> {

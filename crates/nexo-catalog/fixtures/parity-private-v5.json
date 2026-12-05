@@ -1,0 +1,1296 @@
+{
+  "description": "Private-profile corpus for crates/nexo-catalog (schema v5 plus a required generatedAt and optional install fields). Every case is patched onto private-v5.json (ops: set, add, remove, duplicate as in parity.json). `error` is the CatalogError variant the private parser reports. The official parsers reject every one of these documents, because the base carries generatedAt and its first app has no install fields, which the official wire format requires.",
+  "cases": [
+    {
+      "name": "private full",
+      "valid": true
+    },
+    {
+      "name": "private without any install field",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey"
+        }
+      ]
+    },
+    {
+      "name": "private install URL on any host and port",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://files.example.org:8443/a/b/setup.exe"
+        }
+      ]
+    },
+    {
+      "name": "private only an installer URL",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey"
+        }
+      ]
+    },
+    {
+      "name": "private only a latest.json URL",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey"
+        }
+      ]
+    },
+    {
+      "name": "private only an updater key",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl"
+        }
+      ]
+    },
+    {
+      "name": "private install URL of exactly 2048 bytes",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "private app id of exactly 128 characters",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/id",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "private app without actions",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/actions"
+        }
+      ]
+    },
+    {
+      "name": "private empty actions",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "private windows entry without detection",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/platforms/windows-x86_64/detection"
+        }
+      ]
+    },
+    {
+      "name": "private art only",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/iconUrl"
+        }
+      ]
+    },
+    {
+      "name": "private without links",
+      "valid": true,
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/links"
+        }
+      ]
+    },
+    {
+      "name": "private empty catalog",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "private numeric schema version",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 5.0
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt on a leap day",
+      "valid": true,
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2024-02-29T23:59:59Z"
+        }
+      ]
+    },
+    {
+      "name": "private missing generatedAt",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/generatedAt"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with fractional seconds",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-12-01T09:30:00.5Z"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with a numeric offset",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-12-01T09:30:00+00:00"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with lower case separators",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-12-01t09:30:00z"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with a date only",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-12-01"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with a leap second",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2016-12-31T23:59:60Z"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with an impossible date",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-02-30T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with a trailing newline",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": "2026-12-01T09:30:00Z\n"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with a leading space",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": " 2026-12-01T09:30:00Z"
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt with an empty string",
+      "valid": false,
+      "error": "BadGeneratedAt",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt null",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "private generatedAt number",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/generatedAt",
+          "value": 1796117400
+        }
+      ]
+    },
+    {
+      "name": "private schemaVersion 4",
+      "valid": false,
+      "error": "SchemaVersion",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "name": "private schemaVersion 6",
+      "valid": false,
+      "error": "SchemaVersion",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 6
+        }
+      ]
+    },
+    {
+      "name": "private schemaVersion 5.5",
+      "valid": false,
+      "error": "SchemaVersion",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": 5.5
+        }
+      ]
+    },
+    {
+      "name": "private missing schemaVersion",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/schemaVersion"
+        }
+      ]
+    },
+    {
+      "name": "private string schemaVersion",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/schemaVersion",
+          "value": "5"
+        }
+      ]
+    },
+    {
+      "name": "private missing apps",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps"
+        }
+      ]
+    },
+    {
+      "name": "private unknown top-level field",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/unexpected",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "private unknown app field",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/unexpected",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "private unknown platform field",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/platforms/windows-x86_64/unexpected",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "private unknown detection field",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/platforms/windows-x86_64/detection/unexpected",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "private install URL at app level",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/installerUrl",
+          "value": "https://example.com/setup.exe"
+        }
+      ]
+    },
+    {
+      "name": "private unknown integration level",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/integrationLevel",
+          "value": "unknown"
+        }
+      ]
+    },
+    {
+      "name": "private unknown news kind",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/news/0/kind",
+          "value": "unknown"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl over plain http",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "http://downloads.example.com/x"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with credentials",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://user:pass@downloads.example.com/x"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with a query",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/x?token=1"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with an empty query",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/x?"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with a fragment",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/x#top"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with an empty fragment",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/x#"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl over 2048 bytes",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with a bad escape",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/%ZZ"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with whitespace",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com/a b"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl with a backslash",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://downloads.example.com\\x"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl empty",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl without a host",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": "https://"
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl null",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "private installerUrl number",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/installerUrl",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl over plain http",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "http://downloads.example.com/x"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with credentials",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://user:pass@downloads.example.com/x"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with a query",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/x?token=1"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with an empty query",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/x?"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with a fragment",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/x#top"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with an empty fragment",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/x#"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl over 2048 bytes",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with a bad escape",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/%ZZ"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with whitespace",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com/a b"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl with a backslash",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://downloads.example.com\\x"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl empty",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl without a host",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": "https://"
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl null",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "private latestJsonUrl number",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/latestJsonUrl",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "name": "private updaterPublicKey malformed",
+      "valid": false,
+      "error": "BadPublicKey",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey",
+          "value": "not-a-key"
+        }
+      ]
+    },
+    {
+      "name": "private updaterPublicKey empty",
+      "valid": false,
+      "error": "BadPublicKey",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "private updaterPublicKey too short",
+      "valid": false,
+      "error": "BadPublicKey",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey",
+          "value": "dGVzdA=="
+        }
+      ]
+    },
+    {
+      "name": "private updaterPublicKey null",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/1/platforms/windows-x86_64/updaterPublicKey",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "private app id of 129 characters",
+      "valid": false,
+      "error": "BadId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/id",
+          "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "private app id in upper case",
+      "valid": false,
+      "error": "BadId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/id",
+          "value": "Example"
+        }
+      ]
+    },
+    {
+      "name": "private app id with an underscore",
+      "valid": false,
+      "error": "BadId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/id",
+          "value": "example_app"
+        }
+      ]
+    },
+    {
+      "name": "private empty app id",
+      "valid": false,
+      "error": "BadId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/id",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "private duplicate app ids",
+      "valid": false,
+      "error": "DuplicateId",
+      "patches": [
+        {
+          "op": "duplicate",
+          "path": "/apps"
+        }
+      ]
+    },
+    {
+      "name": "private missing version",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/platforms/windows-x86_64/version"
+        }
+      ]
+    },
+    {
+      "name": "private invalid version",
+      "valid": false,
+      "error": "BadVersion",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms/windows-x86_64/version",
+          "value": "1.0"
+        }
+      ]
+    },
+    {
+      "name": "private missing releasedAt",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/platforms/windows-x86_64/releasedAt"
+        }
+      ]
+    },
+    {
+      "name": "private invalid releasedAt",
+      "valid": false,
+      "error": "BadDate",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms/windows-x86_64/releasedAt",
+          "value": "2026-13-01T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "private empty platforms",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms",
+          "value": {}
+        }
+      ]
+    },
+    {
+      "name": "private unknown platform key",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms",
+          "value": {
+            "plan9-x86_64": {
+              "version": "1.0.0",
+              "releasedAt": "2026-11-20T08:00:00Z"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "private detection on darwin",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "add",
+          "path": "/apps/0/platforms/darwin-aarch64/detection",
+          "value": {
+            "displayName": "A",
+            "publisher": "P",
+            "executableRelativePath": "a.exe"
+          }
+        }
+      ]
+    },
+    {
+      "name": "private app without icon or art",
+      "valid": false,
+      "error": "MissingArtwork",
+      "patches": [
+        {
+          "op": "remove",
+          "path": "/apps/0/iconUrl"
+        },
+        {
+          "op": "remove",
+          "path": "/apps/0/artUrl"
+        }
+      ]
+    },
+    {
+      "name": "private bad link",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/links/youtube",
+          "value": "http://youtube.com/@example"
+        }
+      ]
+    },
+    {
+      "name": "private bad icon URL",
+      "valid": false,
+      "error": "BadUrl",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/iconUrl",
+          "value": "http://example.com/icon.png"
+        }
+      ]
+    },
+    {
+      "name": "private blank name",
+      "valid": false,
+      "error": "EmptyText",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/name",
+          "value": "  "
+        }
+      ]
+    },
+    {
+      "name": "private blank tag",
+      "valid": false,
+      "error": "EmptyText",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/tags",
+          "value": [
+            "Example",
+            " "
+          ]
+        }
+      ]
+    },
+    {
+      "name": "private blank detection name",
+      "valid": false,
+      "error": "EmptyText",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms/windows-x86_64/detection/displayName",
+          "value": " "
+        }
+      ]
+    },
+    {
+      "name": "private detection path that is not an exe",
+      "valid": false,
+      "error": "BadExecutablePath",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms/windows-x86_64/detection/executableRelativePath",
+          "value": "example-app.bat"
+        }
+      ]
+    },
+    {
+      "name": "private detection path that escapes",
+      "valid": false,
+      "error": "BadExecutablePath",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/platforms/windows-x86_64/detection/executableRelativePath",
+          "value": "../example-app.exe"
+        }
+      ]
+    },
+    {
+      "name": "private duplicate action ids",
+      "valid": false,
+      "error": "DuplicateActionId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": [
+            {
+              "id": "pause",
+              "label": "Pause"
+            },
+            {
+              "id": "pause",
+              "label": "Again"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "private twenty-one actions",
+      "valid": false,
+      "error": "TooManyActions",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": [
+            {
+              "id": "a0",
+              "label": "A"
+            },
+            {
+              "id": "a1",
+              "label": "A"
+            },
+            {
+              "id": "a2",
+              "label": "A"
+            },
+            {
+              "id": "a3",
+              "label": "A"
+            },
+            {
+              "id": "a4",
+              "label": "A"
+            },
+            {
+              "id": "a5",
+              "label": "A"
+            },
+            {
+              "id": "a6",
+              "label": "A"
+            },
+            {
+              "id": "a7",
+              "label": "A"
+            },
+            {
+              "id": "a8",
+              "label": "A"
+            },
+            {
+              "id": "a9",
+              "label": "A"
+            },
+            {
+              "id": "a10",
+              "label": "A"
+            },
+            {
+              "id": "a11",
+              "label": "A"
+            },
+            {
+              "id": "a12",
+              "label": "A"
+            },
+            {
+              "id": "a13",
+              "label": "A"
+            },
+            {
+              "id": "a14",
+              "label": "A"
+            },
+            {
+              "id": "a15",
+              "label": "A"
+            },
+            {
+              "id": "a16",
+              "label": "A"
+            },
+            {
+              "id": "a17",
+              "label": "A"
+            },
+            {
+              "id": "a18",
+              "label": "A"
+            },
+            {
+              "id": "a19",
+              "label": "A"
+            },
+            {
+              "id": "a20",
+              "label": "A"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "private null actions",
+      "valid": false,
+      "error": "Document",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/actions",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "private bad news id",
+      "valid": false,
+      "error": "BadId",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/news/0/id",
+          "value": "Release_1"
+        }
+      ]
+    },
+    {
+      "name": "private duplicate news ids",
+      "valid": false,
+      "error": "DuplicateNewsId",
+      "patches": [
+        {
+          "op": "duplicate",
+          "path": "/apps/0/news"
+        }
+      ]
+    },
+    {
+      "name": "private bad news date",
+      "valid": false,
+      "error": "BadDate",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/news/0/publishedAt",
+          "value": "yesterday"
+        }
+      ]
+    },
+    {
+      "name": "private blank news title",
+      "valid": false,
+      "error": "EmptyText",
+      "patches": [
+        {
+          "op": "set",
+          "path": "/apps/0/news/0/title",
+          "value": " "
+        }
+      ]
+    }
+  ]
+}

@@ -7,19 +7,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileKind {
+pub(crate) enum FileKind {
     File,
     Directory,
     Reparse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FsError {
+pub(crate) enum FsError {
     Missing,
     Refused,
 }
 
-trait ExecutableFs {
+pub(crate) trait ExecutableFs {
     fn fixed_disk(&self, root: &str) -> bool;
     fn inspect(&self, path: &str) -> Result<FileKind, FsError>;
 }
@@ -284,7 +284,7 @@ fn open(
 
 mod icons;
 pub(crate) mod projection;
-mod selection_tokens;
+pub(crate) mod selection_tokens;
 
 #[cfg(windows)]
 pub(crate) mod windows;

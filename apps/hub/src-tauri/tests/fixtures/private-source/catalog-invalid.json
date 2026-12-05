@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 5,
+  "generatedAt": "2026-12-03T00:00:00Z",
+  "apps": [
+    {
+      "id": "Bad_Id",
+      "name": "Broken",
+      "tagline": "Breaks the profile",
+      "description": "Broken is a fictional private app used only by tests.",
+      "tags": [
+        "Test"
+      ],
+      "iconUrl": "https://images.example.com/x.png",
+      "integrationLevel": "full",
+      "featured": false,
+      "news": [],
+      "platforms": {
+        "windows-x86_64": {
+          "version": "1.0.0",
+          "releasedAt": "2026-11-20T08:00:00Z",
+          "detection": {
+            "displayName": "Broken",
+            "publisher": "Example Publisher",
+            "executableRelativePath": "Bad_Id.exe"
+          }
+        }
+      }
+    }
+  ]
+}

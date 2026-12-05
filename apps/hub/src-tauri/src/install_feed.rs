@@ -141,42 +141,53 @@ fn unusable(error: FeedError) -> bool {
     )
 }
 
+/// Read one whole response from exactly `url`, bounded to `limit` bytes.
+///
+/// The request must be answered with a plain 200 from that same URL: a redirect, another status
+/// or a different final URL is an invalid response, and a body that is larger than `limit` or
+/// disagrees with its declared length is refused as it streams, never buffered whole first.
+/// Shared by the official feed and by private sources, which differ only in the limit.
+pub(crate) async fn read_bounded<N: Network>(
+    network: &N,
+    url: &str,
+    limit: u64,
+) -> Result<Vec<u8>, FeedError> {
+    let response = network.get(url).await.map_err(|_| FeedError::Network)?;
+    if response.effective_url != url {
+        return Err(FeedError::InvalidResponse);
+    }
+    let ResponseKind::Ok { length, mut body } = response.kind else {
+        return Err(FeedError::InvalidResponse);
+    };
+    if length.is_some_and(|length| length > limit) {
+        return Err(FeedError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await.map_err(|_| FeedError::Network)? {
+        if chunk.is_empty() {
+            return Err(FeedError::InvalidResponse);
+        }
+        let received = (bytes.len() as u64)
+            .checked_add(chunk.len() as u64)
+            .ok_or(FeedError::TooLarge)?;
+        if received > limit {
+            return Err(FeedError::TooLarge);
+        }
+        if length.is_some_and(|length| received > length) {
+            return Err(FeedError::LengthMismatch);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if length.is_some_and(|length| length != bytes.len() as u64) {
+        return Err(FeedError::LengthMismatch);
+    }
+    Ok(bytes)
+}
+
 impl<N: Network> NativeFeed<N> {
     /// Read one whole response from exactly `url`, bounded in size, as UTF-8 text.
     async fn download(&self, url: &str) -> Result<String, FeedError> {
-        let response = self
-            .network
-            .get(url)
-            .await
-            .map_err(|_| FeedError::Network)?;
-        if response.effective_url != url {
-            return Err(FeedError::InvalidResponse);
-        }
-        let ResponseKind::Ok { length, mut body } = response.kind else {
-            return Err(FeedError::InvalidResponse);
-        };
-        if length.is_some_and(|length| length > FEED_LIMIT) {
-            return Err(FeedError::TooLarge);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.next().await.map_err(|_| FeedError::Network)? {
-            if chunk.is_empty() {
-                return Err(FeedError::InvalidResponse);
-            }
-            let received = (bytes.len() as u64)
-                .checked_add(chunk.len() as u64)
-                .ok_or(FeedError::TooLarge)?;
-            if received > FEED_LIMIT {
-                return Err(FeedError::TooLarge);
-            }
-            if length.is_some_and(|length| received > length) {
-                return Err(FeedError::LengthMismatch);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        if length.is_some_and(|length| length != bytes.len() as u64) {
-            return Err(FeedError::LengthMismatch);
-        }
+        let bytes = read_bounded(&self.network, url, FEED_LIMIT).await?;
         String::from_utf8(bytes).map_err(|_| FeedError::InvalidCatalog)
     }
 
