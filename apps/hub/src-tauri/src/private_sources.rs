@@ -3,6 +3,7 @@ pub(crate) mod cache;
 // Registered only in the Windows handler list; the Linux build compiles it for its tests.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod commands;
+pub(crate) mod effective;
 pub(crate) mod entry;
 pub(crate) mod fetch;
 pub(crate) mod files;

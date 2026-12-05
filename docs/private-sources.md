@@ -2,8 +2,8 @@
 
 > Status: **proposed design** (issue #120); D1, D3 and D6 are decided, the other decisions in §9 are open for review.
 > The hub core (private profile, signature and freshness checks, cache, states, pictures and the commands over
-> `privateSources`) is implemented in #121 PR 1: see §10. The effective catalog and the webview are PR 2. The official
-> catalog ([catalog.md](catalog.md)) does not change.
+> `privateSources`) is implemented in #121 PR 1, and the effective catalog (the native half of PR 2) after it: see §10.
+> The webview is the other half of PR 2. The official catalog ([catalog.md](catalog.md)) does not change.
 > Implementation: #121 (hub), #122 (signing tool, first private catalog), #123 (token for private repositories).
 
 A *private source* is a catalog the user adds on purpose, from an HTTPS URL or a local file, so that apps that
@@ -343,13 +343,15 @@ keep serving the last verified copy with a warning (§7); **D6**, a Sources tab,
   trust for that source; revisit rotation and revocation then. The token is entered and revoked in Settings › Sources,
   with 401 and 403 as a new source state. How private release assets are downloaded was not investigated.
 
-## 10. Implementation notes: #121, PR 1 (crate and native)
+## 10. Implementation notes: #121 (PR 1: crate and native; PR 2: the effective catalog)
+
+### PR 1: crate and native
 
 **Covers** S1 (the format, key pinning, signature and freshness checks of §1 to §3, on the native side), S4 (the state
 machine of §7), S6 (the official parsers accept exactly what they did, config stays at version 4, `privateSources` is
-preserved) and S7 (removing deletes the entry, then the cache, and touches no local app). **Not yet:** the effective
-catalog and the id-precedence warnings (S5), `private_catalog_apps`, open and detection of private apps, the webview and
-the Sources tab (all PR 2), and install and update (#123).
+preserved) and S7 (removing deletes the entry, then the cache, and touches no local app). **Not in PR 1:** the
+effective catalog and the id-precedence warnings (S5), `private_catalog_apps`, open and detection of private apps (the
+native half of PR 2, below), the webview and the Sources tab (the webview half of PR 2), and install and update (#123).
 
 | Part | Where |
 | --- | --- |
@@ -406,7 +408,8 @@ removal, and when pictures finish, native code emits `private-sources-changed` t
   so the webview can show the specific cause (both key ids for *Key changed*, the first catalog error), and a failed or
   cancelled check stores nothing and changes no source's state.
 - **Pictures are fetched for the apps the copy serves on this platform,** not for every app of the document, since an
-  app with no entry for this OS is not shown, and for at most 128 pictures per source: each app's icon, then its art,
+  app with no entry for this OS is not shown (PR 2 also leaves out the apps the precedence rule ignores), and for at
+  most 128 pictures per source: each app's icon, then its art,
   so the first 64 apps get both. A signed catalog can list as many apps as fit in 2 MiB and each picture is a request
   from this PC to a host the catalog names; an app past the cap shows its initial, as one whose picture failed does. A
   source that already holds 16 MiB asks for nothing more, now or on any later pass. They are synced in the background
@@ -430,12 +433,129 @@ removal, and when pictures finish, native code emits `private-sources-changed` t
   are registered in the Windows handler list only, like the local-app commands.
 - **`private_app_image` serves the pictures of the first source, in the order added, whose verified copy serves the app
   on this platform.** A later source with the same id is ignored whole (§6), so there is no fallback to its pictures
-  when the first has none. How the official catalog ranks against private sources is left to the effective catalog.
+  when the first has none. How the official catalog ranks against private sources was left to the effective catalog; PR 2
+  settles it below: the official catalog ranks first, and an id it provides has no private picture.
 - **A generic save cannot touch `privateSources`, but corrupt-config recovery rewrites the document.**
   `Store::recover` writes a fresh document and keeps the old one as `config.json.bak`, as it does for `localApps`; the
   cache directories of the sources it dropped are deleted at the next start, and the sources are added again.
 - **Not covered, as in the design:** a name that resolves to a private address is not stopped for pictures (D4), and the
   id is a label, not a fingerprint (D9).
+
+### PR 2, native half: the effective catalog
+
+**Covers** S3 (private apps are detected, opened and listed for the widget with their news and actions, and are never
+installed or updated), S5 (an id another provider already has is ignored whole and the losing source says so) and S7
+(removing a source takes its apps out of everything below and leaves linked local apps alone). The webview half
+consumes the contract at the end of this part; no webview code changed here.
+
+| Part | Where |
+| --- | --- |
+| Precedence, layers and the effective list | `private_sources/effective.rs` (`resolve`, `owners_after`, `read`, `Effective::build`, `official_ids`, `stored`) |
+| Read-only paths over it | `apps.rs`: `Listing` (implemented by the official `Catalog` and by `Effective`), `effective_catalog`, `open_official_app`, `installed_apps`, `duplicate_candidates`, `quick_actions_catalog` |
+| Widget rows | `quick_actions_apps.rs` (`CatalogApp::from_effective`, `Source::Private`) |
+| Rows, previews, pictures, `private_catalog_apps` | `private_sources/service.rs`, `private_sources/commands.rs` |
+
+**Decisions**
+
+- **Narrow input.** A private app enters detection and open as an `EffectiveApp`: id, name, detection hint, provider,
+  the address of its icon and its declared actions. It has no install field, and the official `CatalogApp`,
+  `FreshCatalog` and every install and update function are untouched: `install_detection`, `update_detection`,
+  `detect_catalog_app` and `detect_catalog_update` still take the official `Catalog`, and a test keeps the install and
+  update files from naming private sources. The catalog's version is not part of the input because no read-only path
+  compares it; `private_catalog_apps` carries it for display. `matched_apps`, `inspect`, `open_official` and
+  `official_duplicates` work over a `Listing`, so the official catalog alone and the effective one go through the same
+  code, and a test shows the effective catalog with no private source answers exactly as the official one does.
+- **A missing or unreadable official cache is an empty official catalog** on the read-only paths, not
+  `nexo.appNoCatalog`, and an unreadable configuration is no sources: private apps do not vanish because the official
+  catalog has not loaded, and the official apps never depend on a private source. An id that no provider lists is
+  `nexo.appNotOfficial` when opened, with or without the cache.
+- **Detection over the merged list keeps the shared-match rule:** a private app whose hint equals an official app's, or
+  another private app's, makes the installation unknown for both, as two official apps would. A private catalog cannot
+  use this to open an official app's files.
+- **Open** applies to every app of the effective catalog: the executable is resolved through the app's registry
+  detection hint. In the widget, an app that is not detected is reached through a local app linked by protocol id, as
+  for official apps (an installed catalog entry wins over a local one with the same id).
+  `open_official_app` keeps its name and signature for the webview.
+- **Close stays official-only.** S3 asks only that private apps can be opened. Closing acts on running processes
+  resolved from a hint, which is a new capability for a catalog the user added, so `close_official_app` keeps reading
+  the official catalog (`close_target` takes the official `Catalog`) and answers `nexo.appNotOfficial` for a private
+  id. A connected app can still quit through the protocol (`close_connected_app`), which goes by connection and not by
+  catalog. Closing private apps later means passing the effective catalog to `close_target`.
+- **Install and update stay official-only:** `install_app` and `update_app` select from the official fresh catalog, so a
+  private id is `notAvailable` before anything is detected, approved or downloaded. #123 will select by source.
+- **Pictures follow the rule (§4).** A copy that was just accepted plans pictures only for the apps it serves, so no
+  request goes to the host an ignored app names, and `private_app_image` returns `null` for an id the official catalog
+  provides. An app that stops being ignored (the official catalog drops its id, or the source that owned it is removed)
+  gets its pictures at its source's next refresh, which plans them again.
+- **The widget gets private icons in its rows.** The widget cannot call `private_*` commands, so a private row's
+  `iconUrl` is the data URL of the cached icon (never the address the catalog wrote), and absent when there is none.
+  Reading the widget's list for a launch asks for no pictures.
+- **A key review is judged at its source's own place:** after the sources before it, not after all of them.
+- **`nexo.appNotOfficial` still says "not in the official catalog"** (`apps/hub/src/i18n/messages.json`, outside this
+  part); with private apps openable the text can say "the catalog".
+
+**Contract for the webview.** Field names are camelCase and optional fields are `null` unless noted. Nothing here
+carries a path, an install field, a picture address or raw bytes.
+
+```ts
+// Who provides an app.
+type Provider = { kind: 'official' } | { kind: 'source'; id: string; label: string };
+
+type SourceWarning =
+  | { kind: 'noEntryForThisOs'; appId: string }
+  | { kind: 'installFieldsUnused'; appId: string }
+  | { kind: 'duplicateId'; appId: string; winner: Provider }; // the app is ignored whole
+
+// private_source_list, private_source_refresh, private_source_confirm: the row of PR 1 and
+interface SourceApp { id: string; name: string; version: string; actions: number; ignored: Provider | null }
+//   apps: SourceApp[]            every app the copy lists for this OS, in the document's order
+//   warnings: SourceWarning[]    for the copy in use: duplicates, no entry for this OS, unused install fields
+// "1 de 2" = apps.filter((a) => a.ignored === null).length of apps.length. A source with no copy has neither.
+
+// private_source_check, `status: 'preview'`: PR 1's preview, with the rule applied as if the source were
+// last (a new source) or at its own place (a key review)
+interface PreviewApp { id: string; name: string; version: string | null; actions: number; ignored: Provider | null }
+//   apps: PreviewApp[]           `ignored` is always null for an app with no entry for this OS (version: null)
+//   warnings: SourceWarning[]
+
+// private_catalog_apps(): one entry per source, in the order added, even a source with no apps
+interface PrivateCatalogSource {
+  sourceId: string;
+  label: string;
+  state: SourceState;            // as in the rows
+  apps: PrivateCatalogApp[];     // only the apps this source serves: those the rule does not ignore
+}
+interface PrivateCatalogApp {
+  id: string; name: string; tagline: string; description: string; tags: string[];
+  integrationLevel: 'full' | 'update' | 'launch';
+  version: string;               // the catalog's version for this OS
+  releasedAt: string; featured: boolean;
+  links?: { github?: string; youtube?: string };      // omitted when there are none
+  news: { id: string; title: string; text: string; publishedAt: string; kind: 'new' | 'featured' | 'update' }[];
+  actions: { id: string; label: string; icon?: string; group?: string }[];   // [] when none are declared
+  hasIcon: boolean; hasArt: boolean;   // the catalog declares one: ask private_app_image(appId, 'icon' | 'art')
+}
+
+// quick_actions_apps, for the widget: a row of a detected private app
+//   source: 'catalog' | 'private' | 'local' | 'connected'
+//   sourceId?: string; sourceLabel?: string      only on 'private' rows
+//   iconUrl?: string                             'private' rows: data:image/(png|jpeg|webp);base64,… or absent
+```
+
+- **Authorization:** `private_catalog_apps` is main-window only like every private command: the widget is denied by the
+  invoke guard and the command checks the window label itself. It reads and changes nothing.
+- **When to ask again:** on `private-sources-changed` (a refresh, a confirm, a removal and the end of a picture sync emit
+  it, as before; no new event) and after every load of the official catalog, because the official ids decide the rule
+  and a private entry starts losing when the official catalog adds its id. Pictures that are not stored yet answer
+  `null` from `private_app_image`: show the app's initial and ask again on the event. After a removal the remaining
+  sources' newly served apps have no pictures until a refresh, which `private_source_refresh` starts.
+- **Rendering:** names, taglines, descriptions, news, labels and action text come from a catalog the user chose to trust:
+  render them as plain text, and open `links` only through `open_external`.
+- **What the rest of the webview reads:** `installed_apps` observes private apps by id like official ones (`state`,
+  `runningState`, `version`, `canOpen`, `openReason`). Open applies to a private app; Install, Update, install state and
+  Close stay for `source === 'official'` apps. News of a source that is not *Verified* must not feed the automatic
+  popup (§7). `local_apps_list` can now answer `duplicateOf` with a private app's id; the Local apps view looks the name
+  up in the catalog list it is given and falls back to the id, so pass the private apps there too.
 
 ## Verification notes
 

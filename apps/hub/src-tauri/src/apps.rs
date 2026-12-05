@@ -1,3 +1,4 @@
+use crate::private_sources::effective::Effective;
 use nexo_catalog::Catalog;
 
 #[cfg(windows)]
@@ -82,6 +83,50 @@ pub(crate) fn show_connected_app(
     }
 }
 
+/// One app as the read-only paths match it against the registry: its id, its name and the
+/// detection hint of its Windows entry. The official `CatalogApp` and the private apps both
+/// narrow to this, so detection, open and the duplicate check do not care which source lists an
+/// app.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    id: &'a str,
+    name: &'a str,
+    hint: Option<&'a nexo_catalog::WindowsDetection>,
+}
+
+/// The apps the read-only paths work over. The official [`Catalog`] is one, and it is what the
+/// install and update path keeps using; the [`Effective`] catalog, official plus private
+/// sources, is the other (docs/private-sources.md section 6).
+trait Listing {
+    fn listed(&self) -> Vec<Listed<'_>>;
+}
+
+impl Listing for Catalog {
+    fn listed(&self) -> Vec<Listed<'_>> {
+        self.apps
+            .iter()
+            .map(|app| Listed {
+                id: &app.id,
+                name: &app.name,
+                hint: app.detection.as_ref().map(|detection| &detection.windows),
+            })
+            .collect()
+    }
+}
+
+impl Listing for Effective {
+    fn listed(&self) -> Vec<Listed<'_>> {
+        self.apps
+            .iter()
+            .map(|app| Listed {
+                id: &app.id,
+                name: &app.name,
+                hint: app.detection.as_ref().map(|detection| &detection.windows),
+            })
+            .collect()
+    }
+}
+
 /// Project the cached wire document for one platform. The cache holds the last valid load,
 /// which is a v5 document (with widget actions) or the v4 fallback; no platform hides every app.
 #[cfg(any(windows, test))]
@@ -97,6 +142,27 @@ fn official_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
     project_cached_catalog(&text, crate::platform::platform_key().as_deref())
 }
 
+/// The official catalog plus the apps the private sources serve, for the read-only paths: it
+/// never fails. A missing or unreadable official cache counts as an empty official catalog and an
+/// unreadable configuration as no sources, so a private app does not vanish because the official
+/// catalog has not loaded and the official apps do not depend on private sources
+/// (docs/private-sources.md section 6).
+#[cfg(windows)]
+fn effective_catalog(app: &tauri::AppHandle) -> Effective {
+    use crate::private_sources::{cache::Cache, effective};
+    use tauri::Manager;
+    let official = official_catalog(app.clone());
+    let platform = crate::platform::platform_key().unwrap_or_default();
+    let (cache, sources) = match (app.path().app_config_dir(), app.path().app_data_dir()) {
+        (Ok(config), Ok(data)) => (
+            Cache::new(data.join("private-sources")),
+            effective::stored(&crate::config::Store::new(config.join("config.json"))),
+        ),
+        _ => (Cache::new(std::path::PathBuf::new()), Vec::new()),
+    };
+    Effective::build(official, &cache, &platform, sources)
+}
+
 #[cfg(windows)]
 #[tauri::command]
 pub(crate) async fn open_official_app(
@@ -109,8 +175,7 @@ pub(crate) async fn open_official_app(
     let open = service
         .begin_open(&id)
         .ok_or_else(|| crate::i18n::text(locale, "unavailable").to_string())?;
-    let catalog =
-        official_catalog(app).map_err(|error| crate::i18n::app_message(locale, &error))?;
+    let catalog = effective_catalog(&app);
     if !catalog.apps.iter().any(|app| app.id == id) {
         return Err(crate::i18n::text(locale, "appNotOfficial").into());
     }
@@ -149,8 +214,7 @@ pub(crate) async fn installed_apps(
     hub: tauri::State<'_, crate::ipc::Hub>,
 ) -> Result<Vec<Observation>, String> {
     let locale = crate::config::bootstrap_locale(&app);
-    let catalog =
-        official_catalog(app).map_err(|error| crate::i18n::app_message(locale, &error))?;
+    let catalog = effective_catalog(&app);
     let hub = hub.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let connected = hub
@@ -180,14 +244,22 @@ pub(crate) async fn installed_apps(
     .map_err(|error| error.to_string())
 }
 
+/// The installed apps of the effective catalog for the widget. `with_icons` asks for the cached
+/// pictures of private apps as data URLs; a launch does not need them.
 #[cfg(windows)]
 pub(crate) fn quick_actions_catalog(
     app: tauri::AppHandle,
     hub: &crate::ipc::Hub,
+    with_icons: bool,
 ) -> Vec<crate::quick_actions_apps::CatalogApp> {
-    let Ok(catalog) = official_catalog(app) else {
-        return Vec::new();
-    };
+    use crate::private_sources::{cache::Cache, images};
+    use tauri::Manager;
+    let catalog = effective_catalog(&app);
+    let pictures = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|data| Cache::new(data.join("private-sources")));
     let connected = hub
         .snapshot()
         .apps
@@ -207,7 +279,24 @@ pub(crate) fn quick_actions_catalog(
         .zip(observations)
         .filter(|(_, observed)| observed.state == InstallState::Installed)
         .map(|(app, observed)| {
-            crate::quick_actions_apps::CatalogApp::installed(app, observed.can_open)
+            crate::quick_actions_apps::CatalogApp::from_effective(
+                app,
+                observed.can_open,
+                |source, app_id, url| {
+                    if !with_icons {
+                        return None;
+                    }
+                    images::data_url(
+                        pictures.as_ref()?,
+                        source,
+                        &images::Job {
+                            app_id: app_id.to_owned(),
+                            kind: images::Kind::Icon,
+                            url: url.to_owned(),
+                        },
+                    )
+                },
+            )
         })
         .collect()
 }
@@ -234,6 +323,31 @@ fn close_result(
     }
 }
 
+/// The executable whose windows to close and the app's name.
+///
+/// Closing acts on running processes, so it works on the official catalog only: a private app
+/// is not found here, and S3 asks only that private apps can be opened (docs/private-sources.md
+/// section 10). A connected app can still quit through the protocol, which goes by connection and
+/// not by catalog.
+fn close_target(
+    catalog: &Catalog,
+    id: &str,
+    registry: &impl Registry,
+    launcher: &impl Launcher,
+) -> Result<(std::path::PathBuf, String), &'static str> {
+    let app = catalog
+        .apps
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or("nexo.appNotOfficial")?;
+    match update_detection(catalog, app, registry, launcher) {
+        crate::install_service::UpdateDetection::Installed { executable, .. } => {
+            Ok((executable, app.name.clone()))
+        }
+        _ => Err("nexo.appNoUnique"),
+    }
+}
+
 #[cfg(windows)]
 #[tauri::command]
 pub(crate) async fn close_official_app(
@@ -256,26 +370,15 @@ pub(crate) async fn close_official_app(
     let resolving_hub = hub.clone();
     let resolving_id = id.clone();
     let (executable, name) = tauri::async_runtime::spawn_blocking(move || {
-        let app = catalog
-            .apps
-            .iter()
-            .find(|entry| entry.id == resolving_id)
-            .ok_or("nexo.appNotOfficial")?;
-        let detection = update_detection(
+        close_target(
             &catalog,
-            app,
+            &resolving_id,
             &windows::CurrentUserRegistry,
             &windows::SystemLauncher {
                 hub: &resolving_hub,
                 id: &resolving_id,
             },
-        );
-        match detection {
-            crate::install_service::UpdateDetection::Installed { executable, .. } => {
-                Ok((executable, app.name.clone()))
-            }
-            _ => Err("nexo.appNoUnique"),
-        }
+        )
     })
     .await
     .map_err(|error| error.to_string())?
@@ -325,30 +428,29 @@ trait Launcher {
     ) -> Result<(), String>;
 }
 
+/// Open an app of any source the read-only paths list. The name stays from when only the official
+/// catalog could be opened; the executable still comes only from the app's registry detection
+/// hint.
 fn open_official(
-    catalog: &Catalog,
+    catalog: &impl Listing,
     registry: &impl Registry,
     launcher: &impl Launcher,
     id: &str,
 ) -> Result<(), String> {
-    let app = catalog
-        .apps
+    let apps = catalog.listed();
+    let app = apps
         .iter()
         .find(|app| app.id == id)
         .ok_or("nexo.appNotOfficial")?;
-    let hint = app.detection.as_ref().ok_or("nexo.appNoDetection")?;
+    let hint = app.hint.ok_or("nexo.appNoDetection")?;
     let entry = matched_apps(catalog, registry)
         .into_iter()
         .find(|(observation, _)| observation.id == id)
         .and_then(|(_, entry)| entry)
         .ok_or("nexo.appNoUnique")?;
     let location = identity(entry.install_location.as_deref()).ok_or("nexo.appLocationMissing")?;
-    let executable = launcher.resolve(location, &hint.windows.executable_relative_path)?;
-    launcher.launch(
-        &executable,
-        location,
-        &hint.windows.executable_relative_path,
-    )
+    let executable = launcher.resolve(location, &hint.executable_relative_path)?;
+    launcher.launch(&executable, location, &hint.executable_relative_path)
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -373,7 +475,7 @@ fn same(registry: &impl Registry, left: &str, right: &str) -> bool {
 }
 
 #[cfg(test)]
-fn observe(catalog: &Catalog, registry: &impl Registry) -> Vec<Observation> {
+fn observe(catalog: &impl Listing, registry: &impl Registry) -> Vec<Observation> {
     matched_apps(catalog, registry)
         .into_iter()
         .map(|(observation, _)| observation)
@@ -381,18 +483,18 @@ fn observe(catalog: &Catalog, registry: &impl Registry) -> Vec<Observation> {
 }
 
 fn official_duplicates(
-    catalog: &Catalog,
+    catalog: &impl Listing,
     registry: &impl Registry,
     launcher: &impl Launcher,
 ) -> Vec<crate::local_apps::projection::OfficialCandidate> {
     catalog
-        .apps
+        .listed()
         .iter()
         .zip(matched_apps(catalog, registry))
         .map(|(app, (_, matched))| {
             let executable = matched.and_then(|entry| {
                 let location = identity(entry.install_location.as_deref())?;
-                let relative = &app.detection.as_ref()?.windows.executable_relative_path;
+                let relative = &app.hint?.executable_relative_path;
                 launcher
                     .resolve(location, relative)
                     .ok()?
@@ -400,8 +502,8 @@ fn official_duplicates(
                     .map(str::to_owned)
             });
             crate::local_apps::projection::OfficialCandidate {
-                id: app.id.clone(),
-                name: app.name.clone(),
+                id: app.id.to_owned(),
+                name: app.name.to_owned(),
                 executable,
             }
         })
@@ -413,24 +515,21 @@ pub(crate) fn duplicate_candidates(
     app: tauri::AppHandle,
     hub: &crate::ipc::Hub,
 ) -> Vec<crate::local_apps::projection::OfficialCandidate> {
-    official_catalog(app)
-        .map(|catalog| {
-            official_duplicates(
-                &catalog,
-                &windows::CurrentUserRegistry,
-                &windows::SystemLauncher { hub, id: "" },
-            )
-        })
-        .unwrap_or_default()
+    official_duplicates(
+        &effective_catalog(&app),
+        &windows::CurrentUserRegistry,
+        &windows::SystemLauncher { hub, id: "" },
+    )
 }
 
 fn inspect(
-    catalog: &Catalog,
+    catalog: &impl Listing,
     registry: &impl Registry,
     launcher: &impl Launcher,
     probe: &impl crate::update_close::ProcessProbe,
     connected: &std::collections::HashSet<String>,
 ) -> Vec<Observation> {
+    let apps = catalog.listed();
     matched_apps(catalog, registry)
         .into_iter()
         .map(|(mut observation, entry)| {
@@ -439,13 +538,12 @@ fn inspect(
                 let result = identity(entry.install_location.as_deref())
                     .ok_or_else(|| "nexo.appLocationMissing".to_string())
                     .and_then(|location| {
-                        let app = catalog
-                            .apps
+                        let hint = apps
                             .iter()
                             .find(|app| app.id == observation.id)
-                            .expect("matched official app");
-                        let hint = app.detection.as_ref().expect("matched hint");
-                        launcher.resolve(location, &hint.windows.executable_relative_path)
+                            .and_then(|app| app.hint)
+                            .expect("matched app with a hint");
+                        launcher.resolve(location, &hint.executable_relative_path)
                     });
                 match result {
                     Ok(path) => {
@@ -466,16 +564,18 @@ fn inspect(
         .collect()
 }
 
-fn matched_apps(catalog: &Catalog, registry: &impl Registry) -> Vec<(Observation, Option<Entry>)> {
+fn matched_apps(
+    catalog: &impl Listing,
+    registry: &impl Registry,
+) -> Vec<(Observation, Option<Entry>)> {
     let scanned = registry.scan();
-    catalog
-        .apps
-        .iter()
+    let apps = catalog.listed();
+    apps.iter()
         .map(|app| {
             let unknown = |reason: &str| {
                 (
                     Observation {
-                        id: app.id.clone(),
+                        id: app.id.to_owned(),
                         state: InstallState::Unknown,
                         running_state: running::RunningState::Unknown,
                         reason: reason.into(),
@@ -486,7 +586,7 @@ fn matched_apps(catalog: &Catalog, registry: &impl Registry) -> Vec<(Observation
                     None,
                 )
             };
-            let Some(hint) = app.detection.as_ref().map(|detection| &detection.windows) else {
+            let Some(hint) = app.hint else {
                 return unknown("nexo.appNoHint");
             };
             let Ok(entries) = &scanned else {
@@ -527,7 +627,7 @@ fn matched_apps(catalog: &Catalog, registry: &impl Registry) -> Vec<(Observation
             let Some(entry) = matches.first() else {
                 return (
                     Observation {
-                        id: app.id.clone(),
+                        id: app.id.to_owned(),
                         state: InstallState::NotInstalled,
                         running_state: running::RunningState::Unknown,
                         reason: "nexo.appNoMatches".into(),
@@ -538,25 +638,17 @@ fn matched_apps(catalog: &Catalog, registry: &impl Registry) -> Vec<(Observation
                     None,
                 );
             };
-            if catalog
-                .apps
-                .iter()
-                .filter(|other| other.id != app.id)
-                .any(|other| {
-                    other.detection.as_ref().is_some_and(|detection| {
-                        same(
-                            registry,
-                            &detection.windows.display_name,
-                            &hint.display_name,
-                        ) && same(registry, &detection.windows.publisher, &hint.publisher)
-                    })
+            if apps.iter().filter(|other| other.id != app.id).any(|other| {
+                other.hint.is_some_and(|other_hint| {
+                    same(registry, &other_hint.display_name, &hint.display_name)
+                        && same(registry, &other_hint.publisher, &hint.publisher)
                 })
-            {
+            }) {
                 return unknown("nexo.appSharedMatch");
             }
             (
                 Observation {
-                    id: app.id.clone(),
+                    id: app.id.to_owned(),
                     state: InstallState::Installed,
                     running_state: running::RunningState::Unknown,
                     reason: "nexo.appInstalled".into(),
@@ -1235,5 +1327,374 @@ mod tests {
         let result = observe(&catalog(), &fake(Ok(vec![item])));
         assert_eq!(result[0].state, InstallState::Installed);
         assert_eq!(result[0].version, None);
+    }
+
+    // ---- the effective catalog on the read-only paths (docs/private-sources.md section 6) ----
+
+    use crate::private_sources::cache::Cache;
+    use crate::private_sources::effective::{Effective, EffectiveApp, Provider};
+    use nexo_catalog::{Detection, WindowsDetection};
+
+    fn private_app(
+        id: &str,
+        name: &str,
+        display_name: &str,
+        publisher: &str,
+        executable: &str,
+    ) -> EffectiveApp {
+        EffectiveApp {
+            id: id.into(),
+            name: name.into(),
+            detection: Some(Detection {
+                windows: WindowsDetection {
+                    display_name: display_name.into(),
+                    publisher: publisher.into(),
+                    executable_relative_path: executable.into(),
+                },
+            }),
+            provider: Provider::Source {
+                id: "private-1".into(),
+                label: "Studio".into(),
+            },
+            icon_url: None,
+            actions: None,
+        }
+    }
+
+    fn private_install(key: &str) -> Entry {
+        Entry {
+            physical_key: key.into(),
+            display_name: Some("Private App".into()),
+            publisher: Some("Private Publisher".into()),
+            version: Some("2.0.1".into()),
+            install_location: Some("C:\\Apps\\Private".into()),
+            display_icon: None,
+        }
+    }
+
+    /// The official `example-app` of `catalog()` followed by the given private apps.
+    fn effective_with(private: Vec<EffectiveApp>) -> Effective {
+        let mut effective = Effective::build(
+            Ok(catalog()),
+            &Cache::new(std::path::PathBuf::from("unused")),
+            "windows-x86_64",
+            vec![],
+        );
+        effective.apps.extend(private);
+        effective
+    }
+
+    fn studio_app() -> EffectiveApp {
+        private_app(
+            "private-app",
+            "Private App",
+            "Private App",
+            "Private Publisher",
+            "Private.exe",
+        )
+    }
+
+    #[test]
+    fn a_private_app_is_detected_and_can_be_opened_through_the_effective_catalog() {
+        let effective = effective_with(vec![studio_app()]);
+        let registry = fake(Ok(vec![private_install("physical-p")]));
+        let launcher = FakeLauncher::default();
+        let observed = inspect(
+            &effective,
+            &registry,
+            &launcher,
+            &crate::update_close::SystemProcessProbe,
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(registry.scans.get(), 1);
+        assert_eq!(
+            observed
+                .iter()
+                .map(|item| (item.id.as_str(), &item.state))
+                .collect::<Vec<_>>(),
+            [
+                ("example-app", &InstallState::NotInstalled),
+                ("private-app", &InstallState::Installed)
+            ]
+        );
+        // The installed version is the registry's, never the catalog's.
+        assert_eq!(observed[1].version.as_deref(), Some("2.0.1"));
+        assert!(observed[1].can_open);
+        assert!(observed[1].open_reason.is_none());
+        assert!(!observed[0].can_open);
+
+        // Opening resolves the executable through the app's own hint and launches only it.
+        assert!(open_official(&effective, &registry, &launcher, "private-app").is_ok());
+        assert_eq!(
+            launcher.resolved.borrow().last(),
+            Some(&("C:\\Apps\\Private".to_owned(), "Private.exe".to_owned()))
+        );
+        assert_eq!(
+            *launcher.launched.borrow(),
+            [std::path::PathBuf::from("resolved-example.exe")]
+        );
+    }
+
+    #[test]
+    fn a_private_app_that_is_not_installed_or_has_no_hint_or_is_unknown_is_not_opened() {
+        let mut hintless = studio_app();
+        hintless.id = "hintless-app".into();
+        hintless.detection = None;
+        let effective = effective_with(vec![studio_app(), hintless]);
+        let launcher = FakeLauncher::default();
+        // Not installed.
+        assert_eq!(
+            open_official(&effective, &fake(Ok(vec![])), &launcher, "private-app"),
+            Err("nexo.appNoUnique".into())
+        );
+        // No detection information: nothing to resolve.
+        assert_eq!(
+            open_official(
+                &effective,
+                &fake(Ok(vec![private_install("p")])),
+                &launcher,
+                "hintless-app"
+            ),
+            Err("nexo.appNoDetection".into())
+        );
+        // An id no source lists, or a path posing as one.
+        for id in ["ghost-app", "C:\\Apps\\Private\\Private.exe", ""] {
+            assert_eq!(
+                open_official(
+                    &effective,
+                    &fake(Ok(vec![private_install("p")])),
+                    &launcher,
+                    id
+                ),
+                Err("nexo.appNotOfficial".into()),
+                "{id:?}"
+            );
+        }
+        assert!(launcher.launched.borrow().is_empty());
+    }
+
+    #[test]
+    fn detection_over_the_merged_list_keeps_the_shared_match_rule() {
+        // One installation that two ids claim is unknown for both, whichever sources list them.
+        let twin = private_app(
+            "twin-app",
+            "Twin",
+            "Example App",
+            "Example Publisher",
+            "Twin.exe",
+        );
+        let effective = effective_with(vec![twin]);
+        let observed = observe(&effective, &fake(Ok(vec![entry("physical-a")])));
+        assert_eq!(observed.len(), 2);
+        assert!(observed.iter().all(|item| {
+            item.state == InstallState::Unknown && item.reason == "nexo.appSharedMatch"
+        }));
+        // The official catalog alone still sees its own app as installed.
+        assert_eq!(
+            observe(&catalog(), &fake(Ok(vec![entry("physical-a")])))[0].state,
+            InstallState::Installed
+        );
+    }
+
+    #[test]
+    fn duplicate_candidates_include_the_private_apps_with_their_resolved_executables() {
+        let effective = effective_with(vec![studio_app()]);
+        let launcher = FakeLauncher::default();
+        let registry = fake(Ok(vec![private_install("physical-p")]));
+        assert_eq!(
+            official_duplicates(&effective, &registry, &launcher),
+            vec![
+                crate::local_apps::projection::OfficialCandidate {
+                    id: "example-app".into(),
+                    name: "Example App".into(),
+                    executable: None,
+                },
+                crate::local_apps::projection::OfficialCandidate {
+                    id: "private-app".into(),
+                    name: "Private App".into(),
+                    executable: Some("resolved-example.exe".into()),
+                },
+            ]
+        );
+        assert_eq!(registry.scans.get(), 1);
+        assert!(launcher.launched.borrow().is_empty());
+    }
+
+    #[test]
+    fn closing_stays_official_only_so_a_private_app_opens_but_is_never_closed() {
+        let effective = effective_with(vec![studio_app()]);
+        let registry = fake(Ok(vec![entry("physical-a"), private_install("physical-p")]));
+        let launcher = FakeLauncher::default();
+        // The same installation opens through the effective catalog...
+        assert!(open_official(&effective, &registry, &launcher, "private-app").is_ok());
+        // ...but closing resolves against the official catalog, which does not list it.
+        assert_eq!(
+            close_target(&catalog(), "private-app", &registry, &launcher),
+            Err("nexo.appNotOfficial")
+        );
+        // An official app still resolves to its executable and its name.
+        assert_eq!(
+            close_target(&catalog(), "example-app", &registry, &launcher),
+            Ok((
+                std::path::PathBuf::from("resolved-example.exe"),
+                "Example App".to_owned()
+            ))
+        );
+        assert_eq!(
+            close_target(&catalog(), "example-app", &fake(Ok(vec![])), &launcher),
+            Err("nexo.appNoUnique")
+        );
+        assert_eq!(
+            close_target(
+                &catalog(),
+                "example-app",
+                &fake(Err("denied".into())),
+                &launcher
+            ),
+            Err("nexo.appNoUnique")
+        );
+    }
+
+    #[test]
+    fn the_effective_catalog_without_private_sources_behaves_exactly_like_the_official_one() {
+        // The same official apps through both paths must give the same answers for every
+        // registry situation the official detection tells apart.
+        let mut no_hint = catalog();
+        no_hint.apps[0].detection = None;
+        let mut twins = serde_json::to_value(catalog()).unwrap();
+        let mut second = twins["apps"][0].clone();
+        second["id"] = json!("another-app");
+        twins["apps"].as_array_mut().unwrap().push(second);
+        let twins = nexo_catalog::parse_catalog(&twins.to_string()).unwrap();
+        let mut unnamed = entry("unnamed");
+        unnamed.display_name = None;
+        unnamed.publisher = None;
+        let mut no_location = entry("a");
+        no_location.install_location = None;
+        let scans: [(&str, Result<Vec<Entry>, String>); 7] = [
+            ("installed", Ok(vec![entry("a")])),
+            ("the same entry twice", Ok(vec![entry("a"), entry("a")])),
+            ("absent", Ok(vec![])),
+            ("two installations", Ok(vec![entry("a"), entry("b")])),
+            ("unreadable", Err("denied".into())),
+            ("without identity", Ok(vec![unnamed])),
+            ("without a location", Ok(vec![no_location])),
+        ];
+        let connected: std::collections::HashSet<String> = ["example-app", "another-app"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for (case, official) in [
+            ("one app", catalog()),
+            ("no hint", no_hint),
+            ("two apps with one hint", twins),
+        ] {
+            let effective = Effective::build(
+                Ok(official.clone()),
+                &Cache::new(std::path::PathBuf::from("unused")),
+                "windows-x86_64",
+                vec![],
+            );
+            for (scan, entries) in &scans {
+                let label = format!("{case} / {scan}");
+                let (left, right) = (fake(entries.clone()), fake(entries.clone()));
+                assert_eq!(
+                    observe(&official, &left),
+                    observe(&effective, &right),
+                    "{label}"
+                );
+                let (lone, rone) = (FakeLauncher::default(), FakeLauncher::default());
+                assert_eq!(
+                    official_duplicates(&official, &left, &lone),
+                    official_duplicates(&effective, &right, &rone),
+                    "{label}"
+                );
+                assert_eq!(
+                    inspect(
+                        &official,
+                        &left,
+                        &lone,
+                        &crate::update_close::SystemProcessProbe,
+                        &connected
+                    ),
+                    inspect(
+                        &effective,
+                        &right,
+                        &rone,
+                        &crate::update_close::SystemProcessProbe,
+                        &connected
+                    ),
+                    "{label}"
+                );
+                let ids: Vec<&str> = official
+                    .apps
+                    .iter()
+                    .map(|app| app.id.as_str())
+                    .chain(["ghost-app", ""])
+                    .collect();
+                for id in ids {
+                    let (lopen, ropen) = (FakeLauncher::default(), FakeLauncher::default());
+                    assert_eq!(
+                        open_official(&official, &left, &lopen, id),
+                        open_official(&effective, &right, &ropen, id),
+                        "{label} / {id:?}"
+                    );
+                    assert_eq!(lopen.resolved.borrow().len(), ropen.resolved.borrow().len());
+                    assert_eq!(
+                        *lopen.launched.borrow(),
+                        *ropen.launched.borrow(),
+                        "{label}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The text of a source file with line endings normalized: a checkout on Windows may convert
+    /// them, and a structural test must not depend on that.
+    fn normalized(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    /// The body of the item that starts with `signature`, up to the closing brace in column 0.
+    fn body_of(source: &str, signature: &str) -> String {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("no `{signature}`"));
+        let rest = &source[start..];
+        let end = rest.find("\n}\n").expect("the item ends");
+        rest[..end].to_owned()
+    }
+
+    #[test]
+    fn the_windows_commands_read_the_catalog_the_design_assigns_them() {
+        let source = normalized(include_str!("apps.rs"));
+        // Read-only paths merge the private sources; a missing official cache is an empty one.
+        for signature in [
+            "pub(crate) async fn open_official_app(",
+            "pub(crate) async fn installed_apps(",
+            "pub(crate) fn quick_actions_catalog(",
+            "pub(crate) fn duplicate_candidates(",
+        ] {
+            let body = body_of(&source, signature);
+            assert!(body.contains("effective_catalog("), "{signature}");
+            assert!(!body.contains("official_catalog("), "{signature}");
+            assert!(!body.contains("appNoCatalog"), "{signature}");
+        }
+        // Closing acts on running processes and stays official-only (section 10).
+        let close = body_of(&source, "pub(crate) async fn close_official_app(");
+        assert!(close.contains("official_catalog("));
+        assert!(!close.contains("effective_catalog("));
+        // The install and update detection take the official catalog type, never the merged list.
+        for signature in [
+            "pub(crate) fn detect_catalog_app(",
+            "pub(crate) fn detect_catalog_update(",
+            "fn install_detection(",
+            "fn update_detection(",
+        ] {
+            let signature_text = body_of(&source, signature);
+            assert!(signature_text.contains("catalog: &Catalog"), "{signature}");
+            assert!(!signature_text.contains("Effective"), "{signature}");
+        }
     }
 }

@@ -10,6 +10,7 @@
 //! directory without an entry, which is deleted at start, never an entry without a cache that
 //! could not be told from a source that was never loaded.
 use super::cache::Cache;
+use super::effective::{self, Provider};
 use super::entry::{self, Location, MAX_SOURCES, PrivateSource};
 use super::fetch::{Fetched, SIGNATURE_BYTES, fetch};
 use super::files::{ReadError, SourceFiles, checked_path, read_file};
@@ -20,7 +21,10 @@ use super::state::{Attempt, SourceState};
 use super::verify::{self, Verified};
 use crate::config::{ConfigLock, Store};
 use crate::install_download::Network;
-use nexo_catalog::{PrivateCatalogV5, project_private_catalog_v5};
+use nexo_catalog::{
+    CatalogAction, DiscoveryLinks, IntegrationLevel, NewsEntry, PrivateApp, PrivateCatalogV5,
+    project_private_catalog_v5,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +79,10 @@ pub(crate) struct Env<'a, N, F> {
     pub runtime: &'a Runtime,
     /// The updater platform key of this machine, such as `windows-x86_64`.
     pub platform: &'a str,
+    /// The ids of the apps the official catalog serves on this platform: they win over any
+    /// private source (section 6). Empty when the official cache is missing, unreadable or
+    /// invalid, which makes the official catalog empty rather than an error.
+    pub official: &'a [String],
     pub clock: Clock,
 }
 
@@ -250,6 +258,10 @@ pub(crate) struct AppSummary {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// How many actions the catalog declares for the app.
+    pub actions: usize,
+    /// `None` when Nexo uses the app; otherwise who already provides its id (section 6).
+    pub ignored: Option<Provider>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -278,8 +290,12 @@ pub(crate) struct SourceRow {
     pub checked_at: Option<String>,
     /// The verified copy that serves, whatever the state; `None` when there is none.
     pub copy: Option<CopyInfo>,
-    /// The apps that copy serves on this platform.
+    /// Every app that copy lists for this platform, in the document's order, with the ones the
+    /// precedence rule ignores marked: served apps are those with `ignored: null`.
     pub apps: Vec<AppSummary>,
+    /// What to tell the user about the copy in use: apps that are ignored, that carry install
+    /// fields nothing reads, or that have no entry for this OS.
+    pub warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -289,6 +305,11 @@ pub(crate) struct PreviewApp {
     pub name: String,
     /// The version for this platform, or `None` when the app has no entry for it.
     pub version: Option<String>,
+    /// How many actions the catalog declares for the app.
+    pub actions: usize,
+    /// `None` when Nexo would use the app; otherwise who already provides its id (section 6).
+    /// Always `None` for an app with no entry for this OS: it is not served at all.
+    pub ignored: Option<Provider>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -302,6 +323,8 @@ pub(crate) enum Warning {
     NoEntryForThisOs { app_id: String },
     /// The app carries install fields; nothing reads them in this phase.
     InstallFieldsUnused { app_id: String },
+    /// Another provider already has this id, so the app is ignored whole (section 6).
+    DuplicateId { app_id: String, winner: Provider },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -418,21 +441,24 @@ fn read_error(error: ReadError) -> String {
     .to_owned()
 }
 
-fn apps_served(document: &PrivateCatalogV5, platform: &str) -> Vec<AppSummary> {
-    project_private_catalog_v5(document, platform)
-        .apps
-        .into_iter()
-        .map(|app| AppSummary {
-            id: app.id,
-            name: app.name,
-            version: app.version,
-        })
-        .collect()
+/// The apps the precedence rule ignores, by id, with who already provides each.
+type Ignored = HashMap<String, Provider>;
+
+fn action_count(actions: &Option<Vec<CatalogAction>>) -> usize {
+    actions.as_ref().map_or(0, Vec::len)
 }
 
-fn warnings(document: &PrivateCatalogV5, platform: &str) -> Vec<Warning> {
+fn warnings(document: &PrivateCatalogV5, platform: &str, ignored: &Ignored) -> Vec<Warning> {
     let mut found = Vec::new();
     for app in &document.apps {
+        // An ignored app is ignored whole: nothing else is worth saying about it.
+        if let Some(winner) = ignored.get(&app.id) {
+            found.push(Warning::DuplicateId {
+                app_id: app.id.clone(),
+                winner: winner.clone(),
+            });
+            continue;
+        }
         match app.platforms.get(platform) {
             None => found.push(Warning::NoEntryForThisOs {
                 app_id: app.id.clone(),
@@ -452,7 +478,7 @@ fn warnings(document: &PrivateCatalogV5, platform: &str) -> Vec<Warning> {
     found
 }
 
-fn preview_apps(document: &PrivateCatalogV5, platform: &str) -> Vec<PreviewApp> {
+fn preview_apps(document: &PrivateCatalogV5, platform: &str, ignored: &Ignored) -> Vec<PreviewApp> {
     document
         .apps
         .iter()
@@ -463,17 +489,47 @@ fn preview_apps(document: &PrivateCatalogV5, platform: &str) -> Vec<PreviewApp> 
                 .platforms
                 .get(platform)
                 .map(|entry| entry.version.clone()),
+            actions: action_count(&app.actions),
+            ignored: ignored.get(&app.id).cloned(),
         })
         .collect()
 }
 
+/// The stored sources that come before `source` in the order added: what it competes with for an
+/// id. A source that is not stored (it cannot be, under the commit lock) goes last.
+fn sources_before<N, F>(env: &Env<'_, N, F>, source: &PrivateSource) -> Vec<PrivateSource> {
+    effective::stored(env.store)
+        .into_iter()
+        .take_while(|stored| stored.id != source.id)
+        .collect()
+}
+
+/// Who would own each app of `document` on this platform if a source listing it came right after
+/// `before`: the apps the precedence rule would ignore, by id.
+fn ignored_after<N, F>(
+    env: &Env<'_, N, F>,
+    before: Vec<PrivateSource>,
+    document: &PrivateCatalogV5,
+) -> Ignored {
+    let layers = effective::read(env.cache, env.platform, env.official, before);
+    let served = project_private_catalog_v5(document, env.platform).apps;
+    let ids: Vec<&str> = served.iter().map(|app| app.id.as_str()).collect();
+    ids.iter()
+        .zip(effective::owners_after(env.official, &layers, &ids))
+        .filter_map(|(id, owner)| Some(((*id).to_owned(), owner?)))
+        .collect()
+}
+
+/// The pictures to fetch for a copy that was just accepted: those of the apps the source serves.
+/// An app another provider already has is ignored whole, and so are its pictures: nothing is
+/// requested from the host it names.
 fn image_work<N, F>(env: &Env<'_, N, F>, source: &PrivateSource, verified: &Verified) -> ImageWork {
+    let ignored = ignored_after(env, sources_before(env, source), &verified.document);
+    let mut catalog = project_private_catalog_v5(&verified.document, env.platform);
+    catalog.apps.retain(|app| !ignored.contains_key(&app.id));
     ImageWork {
         source: source.clone(),
-        jobs: images::plan(&project_private_catalog_v5(
-            &verified.document,
-            env.platform,
-        )),
+        jobs: images::plan(&catalog),
         generation: env.runtime.schedule_images(&source.id),
     }
 }
@@ -494,16 +550,33 @@ async fn judge<N: Network, F: SourceFiles>(
     }
 }
 
-fn row<N, F>(env: &Env<'_, N, F>, source: &PrivateSource) -> SourceRow {
-    let copy = env.cache.read(&source.id, &source.key);
-    let recorded = env.runtime.status(&source.id);
-    // A recorded "verified" with no copy behind it (the cache was lost) is not verified.
+/// What a source shows: the latest check's result in this run, unless it says "verified" with no
+/// copy behind it (the cache was lost), which is not verified; with no check yet, what the copy
+/// says.
+fn state_of<N, F>(env: &Env<'_, N, F>, id: &str, has_copy: bool) -> (SourceState, Option<Status>) {
+    let recorded = env.runtime.status(id);
     let state = match &recorded {
-        Some(status) if !(status.state == SourceState::Verified && copy.is_none()) => {
+        Some(status) if !(status.state == SourceState::Verified && !has_copy) => {
             status.state.clone()
         }
-        _ => SourceState::initial(copy.is_some()),
+        _ => SourceState::initial(has_copy),
     };
+    (state, recorded)
+}
+
+/// The sources' layers, the precedence rule applied over the official ids of this environment.
+fn layers<N, F>(env: &Env<'_, N, F>, sources: Vec<PrivateSource>) -> Vec<effective::Layer> {
+    effective::read(env.cache, env.platform, env.official, sources)
+}
+
+fn row_of<N, F>(env: &Env<'_, N, F>, layer: &effective::Layer) -> SourceRow {
+    let source = &layer.source;
+    let (state, recorded) = state_of(env, &source.id, layer.copy.is_some());
+    let ignored: Ignored = layer
+        .apps
+        .iter()
+        .filter_map(|resolved| Some((resolved.app.id.clone(), resolved.ignored.clone()?)))
+        .collect();
     SourceRow {
         id: source.id.clone(),
         label: source.label.clone(),
@@ -514,15 +587,45 @@ fn row<N, F>(env: &Env<'_, N, F>, source: &PrivateSource) -> SourceRow {
         state,
         checked_at: recorded
             .and_then(|status| nexo_catalog::format_generated_at(status.checked_at)),
-        apps: copy
+        apps: layer
+            .apps
+            .iter()
+            .map(|resolved| AppSummary {
+                id: resolved.app.id.clone(),
+                name: resolved.app.name.clone(),
+                version: resolved.app.version.clone(),
+                actions: action_count(&resolved.app.actions),
+                ignored: resolved.ignored.clone(),
+            })
+            .collect(),
+        warnings: layer
+            .copy
             .as_ref()
-            .map(|copy| apps_served(&copy.verified.document, env.platform))
+            .map(|copy| warnings(&copy.verified.document, env.platform, &ignored))
             .unwrap_or_default(),
-        copy: copy.map(|copy| CopyInfo {
-            generated_at: copy.verified.document.generated_at,
-            verified_at: copy.verified_at,
+        copy: layer.copy.as_ref().map(|copy| CopyInfo {
+            generated_at: copy.verified.document.generated_at.clone(),
+            verified_at: copy.verified_at.clone(),
         }),
     }
+}
+
+/// One source's row. The precedence rule needs every source, so all of them are read; if the
+/// source cannot be found among the stored ones it is judged last.
+fn row<N, F>(env: &Env<'_, N, F>, source: &PrivateSource) -> SourceRow {
+    let mut sources = effective::stored(env.store);
+    let at = sources
+        .iter()
+        .position(|stored| stored.id == source.id)
+        .unwrap_or_else(|| {
+            sources.push(source.clone());
+            sources.len() - 1
+        });
+    let mut rows: Vec<SourceRow> = layers(env, sources)
+        .iter()
+        .map(|layer| row_of(env, layer))
+        .collect();
+    rows.swap_remove(at)
 }
 
 // ---- picking files -----------------------------------------------------------------------------
@@ -635,6 +738,9 @@ async fn check_new<N: Network, F: SourceFiles>(
             });
         }
     };
+    // A new source goes after every stored one, so it loses to all of them and to the official
+    // catalog.
+    let ignored = ignored_after(env, existing, &verified.document);
     let token = new_token()?;
     let preview = Preview {
         token: token.clone(),
@@ -645,8 +751,8 @@ async fn check_new<N: Network, F: SourceFiles>(
         source_id: None,
         label: None,
         generated_at: verified.document.generated_at.clone(),
-        apps: preview_apps(&verified.document, env.platform),
-        warnings: warnings(&verified.document, env.platform),
+        apps: preview_apps(&verified.document, env.platform, &ignored),
+        warnings: warnings(&verified.document, env.platform, &ignored),
     };
     env.runtime.put_preview(Pending {
         token,
@@ -685,6 +791,8 @@ async fn check_repin<N: Network, F: SourceFiles>(
             state: SourceState::after(true, Attempt::Rejected(rejection)),
         });
     }
+    // The reviewed copy takes the place its source has in the order: after the sources before it.
+    let ignored = ignored_after(env, sources_before(env, &source), &verified.document);
     let token = new_token()?;
     let preview = Preview {
         token: token.clone(),
@@ -695,8 +803,8 @@ async fn check_repin<N: Network, F: SourceFiles>(
         source_id: Some(source.id.clone()),
         label: Some(source.label.clone()),
         generated_at: verified.document.generated_at.clone(),
-        apps: preview_apps(&verified.document, env.platform),
-        warnings: warnings(&verified.document, env.platform),
+        apps: preview_apps(&verified.document, env.platform, &ignored),
+        warnings: warnings(&verified.document, env.platform, &ignored),
     };
     env.runtime.put_preview(Pending {
         token,
@@ -987,13 +1095,18 @@ pub(crate) async fn sync_images<N: Network>(
 ///
 /// The pictures belong to the first source, in the order added, whose verified copy serves the
 /// app on this platform: a later source with the same id is ignored whole (section 6), so there
-/// is no fallback to its pictures when the first has none. How the official catalog ranks against
-/// private sources is the effective catalog's business, not this function's.
+/// is no fallback to its pictures when the first has none. The official catalog ranks first: an id
+/// it provides has no private picture.
 pub(crate) fn app_image<N, F>(
     env: &Env<'_, N, F>,
     app_id: &str,
     kind: images::Kind,
 ) -> Option<String> {
+    // An id the official catalog provides is the official app's: a private entry with that id is
+    // ignored whole, pictures included.
+    if env.official.iter().any(|id| id == app_id) {
+        return None;
+    }
     for source in entry::sources(&env.store.private_sources_raw().ok()?) {
         let Some(copy) = env.cache.read(&source.id, &source.key) else {
             continue;
@@ -1017,6 +1130,77 @@ pub(crate) fn app_image<N, F>(
         );
     }
     None
+}
+
+// ---- the private apps, for the webview ---------------------------------------------------------
+
+/// One app a source serves, as the catalog view needs it: what a card, the news and the widget
+/// settings show. There are no install fields and no pictures here: `has_icon` and `has_art` say
+/// the catalog declares one, and `private_app_image` serves it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppView {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub integration_level: IntegrationLevel,
+    /// The catalog's version for this platform.
+    pub version: String,
+    pub released_at: String,
+    pub featured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<DiscoveryLinks>,
+    pub news: Vec<NewsEntry>,
+    pub actions: Vec<CatalogAction>,
+    pub has_icon: bool,
+    pub has_art: bool,
+}
+
+/// A source with its state and the apps it serves (those not ignored by the precedence rule).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceCatalog {
+    pub source_id: String,
+    pub label: String,
+    pub state: SourceState,
+    pub apps: Vec<AppView>,
+}
+
+fn app_view(app: &PrivateApp) -> AppView {
+    AppView {
+        id: app.id.clone(),
+        name: app.name.clone(),
+        tagline: app.tagline.clone(),
+        description: app.description.clone(),
+        tags: app.tags.clone(),
+        integration_level: app.integration_level,
+        version: app.version.clone(),
+        released_at: app.released_at.clone(),
+        featured: app.featured,
+        links: app.links.clone(),
+        news: app.news.clone(),
+        actions: app.actions.clone().unwrap_or_default(),
+        has_icon: app.icon_url.is_some(),
+        has_art: app.art_url.is_some(),
+    }
+}
+
+/// Every source with its state and the apps it serves, in the order added. A source in any state
+/// serves the apps of its last verified copy (none when there is none); an app the precedence rule
+/// ignores is left out. The webview never learns the install fields or the picture addresses.
+pub(crate) fn catalog_apps<N, F>(env: &Env<'_, N, F>) -> Result<Vec<SourceCatalog>, String> {
+    let sources = entry::sources(&env.store.private_sources_raw()?);
+    Ok(layers(env, sources)
+        .iter()
+        .map(|layer| SourceCatalog {
+            source_id: layer.source.id.clone(),
+            label: layer.source.label.clone(),
+            state: state_of(env, &layer.source.id, layer.copy.is_some()).0,
+            apps: layer.served().map(app_view).collect(),
+        })
+        .collect())
 }
 
 // ---- remove, list, start -----------------------------------------------------------------------
@@ -1048,9 +1232,10 @@ pub(crate) fn remove<N, F>(env: &Env<'_, N, F>, id: &str) -> Result<(), String> 
 
 /// Every valid source with its state, in the order added.
 pub(crate) fn list<N, F>(env: &Env<'_, N, F>) -> Result<Vec<SourceRow>, String> {
-    Ok(entry::sources(&env.store.private_sources_raw()?)
+    let sources = entry::sources(&env.store.private_sources_raw()?);
+    Ok(layers(env, sources)
         .iter()
-        .map(|source| row(env, source))
+        .map(|layer| row_of(env, layer))
         .collect())
 }
 

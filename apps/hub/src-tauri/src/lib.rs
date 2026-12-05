@@ -824,6 +824,7 @@ pub fn run() {
             private_sources::commands::private_source_refresh,
             private_sources::commands::private_source_remove,
             private_sources::commands::private_app_image,
+            private_sources::commands::private_catalog_apps,
             runtime::hub_only_exit
         ]));
     #[cfg(not(windows))]
