@@ -1,0 +1,14 @@
+{
+  "title": "Nexo · Fuentes privadas",
+  "brief": "Ajustes › Fuentes del hub de Nexo (#121): añadir, verificar, revisar y quitar fuentes privadas de catálogo firmadas (dirección HTTPS o archivo local más clave pública fijada), con vista previa antes de confirmar y los avisos de cada estado: clave cambiada, firma o catálogo inválidos, catálogo anterior, duplicados con el oficial u otra fuente y sin conexión. Abrir sí; instalar y actualizar llega más adelante (#123).",
+  "feature": "odd/tasks/121-private-sources-hub.md",
+  "artboards": [
+    {
+      "file": "01-ajustes-fuentes.html",
+      "title": "Ajustes › Fuentes",
+      "tradeoff": "Añadir, revisar y quitar viven en diálogos sobre la lista: la lista queda limpia y la clave completa y la tabla de apps tienen sitio dentro de los 600 px, pero «Revisar» no expande la fila como propone §7 y cada gestión cuesta un paso más que un formulario en línea.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}
