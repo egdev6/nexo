@@ -84,7 +84,7 @@ const unkeyedCatalog = (schemaVersion: 1 | 2 | 3 | 4 | 5 = 4, version = '2.0.0')
   delete result.apps[0].updaterPublicKey;
   return { ...result, schemaVersion };
 };
-const installed = (version: string | undefined = '1.0.0'): HubApp => ({
+const installed = (version: string | undefined = '1.0.0'): Exclude<HubApp, { source: 'private' }> => ({
   id: 'antena',
   name: 'Antena',
   description: 'Test',

@@ -71,6 +71,7 @@ function WidgetScale({ scale, onChange }: { scale: number; onChange: (value: num
 
 const sourceKeys = {
   catalog: 'settings.widgetSourceCatalog',
+  private: 'settings.widgetSourcePrivate',
   local: 'settings.widgetSourceLocal',
   connected: 'settings.widgetSourceConnected',
 } as const;
@@ -112,9 +113,10 @@ function WidgetAppRow({
     onChange({ ...setting, disabledActions });
   }
 
+  const source = app.source === 'private' && app.sourceLabel ? t(locale, 'sources.attribution', { name: app.sourceLabel }) : t(locale, sourceKeys[app.source]);
   return (
     <li>
-      <Field layout="choice-trailing" label={app.name} hint={`${t(locale, sourceKeys[app.source])} · ${t(locale, stateKey)}`}>
+      <Field layout="choice-trailing" label={app.name} hint={`${source} · ${t(locale, stateKey)}`}>
         <Switch
           aria-label={t(locale, 'settings.widgetToggleApp', { app: app.name })}
           checked={setting?.enabled ?? false}

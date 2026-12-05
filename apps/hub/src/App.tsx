@@ -18,6 +18,7 @@ import {
   Text,
 } from '@egdev/ui';
 import { AppDetails } from './apps/details';
+import { OpenAction } from './apps/open-action';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -35,12 +36,13 @@ import { InstallAction } from './catalog/install/action';
 import { ForceCloseDialog } from './catalog/install/force-close-dialog';
 import { availableUpdate } from './catalog/update';
 import { diskCache, loadCatalog, OFFICIAL_CATALOG_URL, webFetcher, type CatalogState } from './catalog/loader';
-import { projectCatalog } from './catalog/mapping';
+import { projectCatalog, projectPrivateCatalog } from './catalog/mapping';
+import { usePrivateCatalog, type PrivateSourcesView } from './catalog/use-private-catalog';
 import { FirstRun } from './first-run';
 import { formatNumber, intlLocale, t } from './i18n';
 import { LocaleProvider, localeFrom, useLocale } from './i18n/use-locale';
 import { LocalAppsView } from './local-apps/view';
-import type { HubApp, HubSettings, Language, NewsItem } from './model';
+import { isCatalogApp, type HubApp, type HubSettings, type Language, type NewsItem } from './model';
 import { NewsPopup } from './news';
 import { selectOfficialNews } from './news/selection';
 import { useFlyoutVisibility } from './news/use-flyout';
@@ -103,28 +105,6 @@ function pendingSettled(action: PendingAction, app: HubApp | undefined, connecte
   return !connected && app?.runningState !== 'running' && app?.runningState !== 'connected';
 }
 
-function OpenAction({ app, onOpen, busy, stale }: { app: HubApp; onOpen?: (id: string) => void; busy: boolean; stale: boolean }) {
-  const locale = useLocale();
-  const enabled = !!onOpen && app.source === 'official' && app.installationState === 'installed' && app.canOpen === true && !busy && !stale;
-  const title = stale
-    ? t(locale, 'appControl.staleTitle')
-    : app.openReason
-      ? localizeAppReason(locale, app.openReason)
-      : t(locale, enabled ? 'appControl.requestOpen' : 'appControl.openUnavailable');
-  return (
-    <IconButton
-      variant="ghost"
-      size="md"
-      type="button"
-      icon={<Icon name="external-link" />}
-      label={t(locale, 'appControl.openFor', { name: app.name })}
-      title={title}
-      disabled={!enabled}
-      onClick={() => onOpen?.(app.id)}
-    />
-  );
-}
-
 function ProcessCloseAction({ app, onClose, busy, stale }: { app: HubApp; onClose?: (id: string) => void; busy: boolean; stale: boolean }) {
   const locale = useLocale();
   const enabled = !!onClose && app.source === 'official' && app.installationState === 'installed' && !busy && !stale;
@@ -171,6 +151,12 @@ function Status({ app, pending }: { app: HubApp; pending?: PendingAction }) {
       </Text>
     );
   }
+  if (app.source === 'private')
+    return (
+      <Text asChild variant="body" foreground="secondary">
+        <span>{t(locale, 'sources.openOnly')}</span>
+      </Text>
+    );
   if (app.integration === 'local')
     return (
       <Text asChild variant="body" foreground="secondary">
@@ -195,8 +181,9 @@ function Status({ app, pending }: { app: HubApp; pending?: PendingAction }) {
   );
 }
 
-function updateRunning(installs: CatalogInstalls, id: string): boolean {
-  const entry = installs.entries.get(id);
+function updateRunning(installs: CatalogInstalls, app?: HubApp): boolean {
+  if (app?.source !== 'official') return false;
+  const entry = installs.entries.get(app.id);
   return entry?.operation === 'update' && entry.status === 'running';
 }
 
@@ -211,6 +198,7 @@ function UpdateControl({
   installs: CatalogInstalls;
   part?: 'action' | 'feedback';
 }) {
+  if (app.source !== 'official') return null;
   const update = availableUpdate(app, catalogState?.catalog);
   const entry = installs.entries.get(app.id);
   if (update?.status !== 'available' && entry?.operation !== 'update') return null;
@@ -256,7 +244,7 @@ function UpdateNotes({ app, catalogState }: { app: HubApp; catalogState?: Catalo
 
 function ConnectedRow({
   app,
-  official,
+  catalogApp,
   onClose,
   onOpen,
   onMenuAction,
@@ -269,7 +257,7 @@ function ConnectedRow({
 }: {
   app: RegistryApp;
   pending?: PendingAction;
-  official?: HubApp;
+  catalogApp?: HubApp;
   onClose?: (id: string) => void;
   onOpen?: (id: string) => void;
   onMenuAction?: (app: RegistryApp, itemId: string) => void;
@@ -280,14 +268,14 @@ function ConnectedRow({
   onOpenChange: (open: boolean) => void;
 }) {
   const locale = useLocale();
-  const update = official && availableUpdate(official, catalogState?.catalog);
-  const canShow = !!onOpen && !!official && app.responsive && app.capabilities.includes('show') && !busy && !updateRunning(installs, app.app.id);
+  const update = catalogApp && availableUpdate(catalogApp, catalogState?.catalog);
+  const canShow = !!onOpen && !!catalogApp && app.responsive && app.capabilities.includes('show') && !busy && !updateRunning(installs, catalogApp);
   return (
     <Collapsible className="app-card" open={open} onOpenChange={onOpenChange}>
       <CollapsibleHeader
         actions={
           <>
-            {official && <UpdateControl app={official} catalogState={catalogState} installs={installs} />}
+            {catalogApp && <UpdateControl app={catalogApp} catalogState={catalogState} installs={installs} />}
             <IconButton
               type="button"
               variant="ghost"
@@ -302,7 +290,7 @@ function ConnectedRow({
       >
         <CollapsibleTrigger motion="none">
           <span className="row-label">
-            <AppIcon size="lg" monogram={app.app.name.trim().charAt(0).toUpperCase()} src={official?.iconUrl} />
+            <AppIcon size="lg" monogram={app.app.name.trim().charAt(0).toUpperCase()} src={catalogApp?.iconUrl} />
             <span className="app-info">
               <strong>{app.app.name}</strong>
               {pending ? (
@@ -324,25 +312,26 @@ function ConnectedRow({
           </span>
         </CollapsibleTrigger>
       </CollapsibleHeader>
-      {official && <UpdateControl app={official} catalogState={catalogState} installs={installs} part="feedback" />}
+      {catalogApp && <UpdateControl app={catalogApp} catalogState={catalogState} installs={installs} part="feedback" />}
       <CollapsibleContent padding="sm" presence="unmount">
         <div className="detail-inner">
           <AppDetails
-            app={official}
-            version={official?.installationState === 'installed' ? official.version : undefined}
+            app={catalogApp}
+            version={catalogApp?.installationState === 'installed' ? catalogApp.version : undefined}
             newVersion={update?.status === 'available' ? update.version : undefined}
-            showInstalledVersion={official?.installationState !== 'unknown'}
+            showInstalledVersion={catalogApp?.installationState !== 'unknown'}
           />
           {update?.status === 'unverifiable' && (
             <Text variant="body" foreground="secondary" className="meta">
               {t(locale, catalogState?.stale ? 'update.unverifiableStale' : 'update.unverifiable')}
             </Text>
           )}
-          {official && <UpdateNotes app={official} catalogState={catalogState} />}
+          {catalogApp && <UpdateNotes app={catalogApp} catalogState={catalogState} />}
           <Text variant="body" foreground="secondary" className="meta">
             {t(locale, 'app.reportedVersion', { version: app.app.version, tray: t(locale, app.unified ? 'app.unified' : 'app.ownIcon') })}
           </Text>
           {onClose &&
+            catalogApp?.source !== 'private' &&
             (app.responsive && app.capabilities.includes('quit') ? (
               <Button
                 type="button"
@@ -428,9 +417,9 @@ function AppRow({
           <>
             <UpdateControl app={app} catalogState={catalogState} installs={installs} />
             {app.source === 'official' && app.runningState === 'running' ? (
-              <ProcessCloseAction app={app} onClose={onClose} busy={busy || updateRunning(installs, app.id)} stale={stale} />
+              <ProcessCloseAction app={app} onClose={onClose} busy={busy || updateRunning(installs, app)} stale={stale} />
             ) : (
-              <OpenAction app={app} onOpen={onOpen} busy={busy || updateRunning(installs, app.id)} stale={stale} />
+              <OpenAction app={app} onOpen={onOpen} busy={busy || updateRunning(installs, app)} stale={stale} />
             )}
           </>
         }
@@ -465,7 +454,7 @@ function AppRow({
               })}
             </Text>
           )}
-          {onOpen && stale && (
+          {onOpen && app.source === 'official' && stale && (
             <Text variant="body" foreground="secondary" className="meta">
               {t(locale, 'appControl.staleOpenDetail')}
             </Text>
@@ -526,7 +515,7 @@ function InstalledPanel({
   const collapseThen = (close?: (id: string) => void) =>
     close &&
     ((id: string) => {
-      setOpenRow((current) => (current === `official:${id}` || current === `connected:${id}` ? null : current));
+      setOpenRow((current) => (current === `catalog:${id}` || current === `connected:${id}` ? null : current));
       close(id);
     });
   const closeConnected = collapseThen(onClose);
@@ -542,7 +531,7 @@ function InstalledPanel({
             <ConnectedRow
               key={app.app.id}
               app={app}
-              official={apps.find((item) => item.source === 'official' && item.id === app.app.id)}
+              catalogApp={apps.find((item) => isCatalogApp(item) && item.id === app.app.id)}
               onClose={closeConnected}
               onOpen={onOpen}
               onMenuAction={onMenuAction}
@@ -580,7 +569,7 @@ function InstalledPanel({
             stale={stale}
             catalogState={catalogState}
             installs={installs}
-            {...disclosure(`official:${app.id}`)}
+            {...disclosure(`catalog:${app.id}`)}
           />
         ))
       ) : (
@@ -592,7 +581,7 @@ function InstalledPanel({
         </div>
       )}
       {apps
-        .filter((app) => !isInstalled(app) && !ids.has(app.id) && installs.entries.get(app.id)?.operation === 'update')
+        .filter((app) => app.source === 'official' && !isInstalled(app) && !ids.has(app.id) && installs.entries.get(app.id)?.operation === 'update')
         .map((app) => (
           <UpdateControl key={app.id} app={app} catalogState={catalogState} installs={installs} part="feedback" />
         ))}
@@ -623,6 +612,8 @@ interface FlyoutProps {
   onCatalogOpen?: () => void;
   onCatalogRefresh?: () => void;
   validNewsKeys?: ReadonlySet<string>;
+  newsPending?: boolean;
+  privateSources?: PrivateSourcesView;
 }
 
 export function FlyoutPanel({
@@ -635,6 +626,8 @@ export function FlyoutPanel({
   onCatalogOpen,
   onCatalogRefresh,
   validNewsKeys,
+  newsPending,
+  privateSources,
 }: FlyoutProps) {
   const [active, setActive] = useState<Tab>('apps');
   const store = useSettings();
@@ -682,8 +675,12 @@ export function FlyoutPanel({
   const [targetAppId, setTargetAppId] = useState<string | null>(null);
   const [settingsPage, setSettingsPage] = useState<{ tab: SettingsTab; openedByEvent?: boolean } | null>(null);
   const showSettings = settingsPage !== null;
-  const suppressNews = settingsPage?.openedByEvent === true;
-  const newsOpen = !!settings && usable && !firstRun && !suppressNews && !!snapshot;
+  const suppressNews = settingsPage?.openedByEvent === true || settingsPage?.tab === 'sources';
+  const snapshotItems = snapshot?.items.filter((item) => !item.privateSource || news.some((next) => next.id === item.id)) ?? [];
+  const newsOpen = !!settings && usable && !firstRun && !suppressNews && snapshotItems.length > 0;
+  const sourceNotice = privateSources?.rows?.some(
+    ({ state }) => state.kind === 'keyChanged' || state.kind === 'invalidSignature' || state.kind === 'invalidCatalog' || state.kind === 'unreachable',
+  );
   const [hasBackdrop, setHasBackdrop] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   useContentBackdrop(panelRef, native && hasBackdrop, motion.phase, motion.generation, shown.blur, shown.opacity);
@@ -789,7 +786,7 @@ export function FlyoutPanel({
   }
   const installed = apps.filter(isInstalled);
   const installedCount = installed.length;
-  const sampleInstalled = installed.some((app) => app.source !== 'official');
+  const sampleInstalled = installed.some((app) => !isCatalogApp(app));
 
   // Settle each pending request once the observed state shows it took effect.
   useEffect(() => {
@@ -923,32 +920,32 @@ export function FlyoutPanel({
     }
     if (!settings.firstRunComplete) return;
     if (suppressNews || !settings.showNewsOnOpen) {
-      // A flyout opened directly to Settings must not be covered by the news popup.
+      // News must not cover an explicit route to Settings or an in-progress source review.
       openedCycle.current = visibility.cycle;
       if (suppressNews) finishNews();
       return;
     }
-    if (openedCycle.current === visibility.cycle) return;
-    if (!news.length) return;
+    if (snapshot && !snapshotItems.length) finishNews();
+    if (openedCycle.current === visibility.cycle || newsPending || !news.length) return;
     openedCycle.current = visibility.cycle;
     viewed.current.clear();
     const next = { items: news.slice(0, 4), at, stale: !!catalogState?.stale, cycle: visibility.cycle, seenKeys: new Set(store.getVisit()?.seenKeys ?? []) };
     snapshotRef.current = next;
     setTargetAppId(null);
     setSnapshot(next);
-  }, [visibility, lastShow, usable, settings, news, validNewsKeys, catalogState, suppressNews]);
+  }, [visibility, lastShow, usable, settings, news, validNewsKeys, catalogState, suppressNews, newsPending, snapshot, snapshotItems.length]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The Escape listener changes with the news snapshot, not each recreated hidePanel callback.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The listener follows modal state, not each recreated hidePanel callback.
   useEffect(() => {
     function onKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented && !snapshot) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !newsOpen && !panelRef.current?.querySelector('[aria-modal="true"]')) {
         event.preventDefault();
         hidePanel();
       }
     }
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [snapshot]);
+  }, [newsOpen]);
 
   const panelStyle = {
     ...accentVariables(shown.accent),
@@ -1134,6 +1131,8 @@ export function FlyoutPanel({
               tab={settingsPage.tab}
               onTabChange={(tab) => setSettingsPage((page) => page && { ...page, tab })}
               registryRevision={registry.revision}
+              privateSources={privateSources}
+              dialogHost={panelRef.current}
               onChange={updateSettings}
               onClose={() => setSettingsPage(null)}
             />
@@ -1195,6 +1194,9 @@ export function FlyoutPanel({
                         targetAppId={targetAppId}
                         catalog={catalogState?.catalog}
                         installs={installs}
+                        onOpen={onAppsRefresh ? openApp : undefined}
+                        busy={(id) => !!pending[id]}
+                        onReviewSources={sourceNotice ? () => setSettingsPage({ tab: 'sources' }) : undefined}
                       />
                     </div>
                   ),
@@ -1206,7 +1208,8 @@ export function FlyoutPanel({
         {settings && (
           <NewsPopup
             key={snapshot?.cycle}
-            items={snapshot?.items ?? []}
+            apps={apps}
+            items={snapshotItems}
             seenKeys={snapshot?.seenKeys}
             open={newsOpen}
             onClose={finishNews}
@@ -1240,6 +1243,8 @@ const CATALOG_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 export default function App(props: FlyoutProps) {
   const native = isTauri();
   const liveCatalog = native && props.apps === undefined;
+  const privateCatalog = usePrivateCatalog(liveCatalog);
+  const privateLayers = privateCatalog.sources.some(({ apps }) => apps.length) ? privateCatalog.sources : undefined;
   const [catalogState, setCatalogState] = useState<CatalogState>({ status: 'loading' });
   const [installations, setInstallations] = useState<InstallationObservation[] | null>(null);
   const requestId = useRef(0);
@@ -1248,9 +1253,10 @@ export default function App(props: FlyoutProps) {
   const catalogActive = useRef(false);
   const lastCatalogSuccess = useRef<number | null>(null);
   const scanId = useRef(0);
+  const canScanOfficial = !!catalogState.catalog && catalogState.reason !== 'cache';
 
   function refreshApps() {
-    if (!liveCatalog || !catalogState.catalog || catalogState.reason === 'cache') return;
+    if (!liveCatalog || (!canScanOfficial && !privateLayers)) return;
     const id = ++scanId.current;
     // Keep the last observation on screen while rescanning; clearing it would blank every card.
     void scanInstallations()
@@ -1268,6 +1274,8 @@ export default function App(props: FlyoutProps) {
     const id = ++requestId.current;
     setCatalogState((current) => (current.catalog ? current : { ...current, status: 'loading' }));
     platformKey.current ??= invoke<string | null>('platform_key').catch(() => null);
+    // Private sources check at the same moments, but never block the official load.
+    void privateCatalog.refresh().catch(() => {});
     void platformKey.current
       .then((key) => loadCatalog(OFFICIAL_CATALOG_URL, diskCache, webFetcher, key))
       .then(
@@ -1285,6 +1293,7 @@ export default function App(props: FlyoutProps) {
       )
       .finally(() => {
         catalogInFlight.current = false;
+        if (catalogActive.current && id === requestId.current) privateCatalog.reload();
       });
   }
   function refreshCatalogOnOpen() {
@@ -1299,10 +1308,10 @@ export default function App(props: FlyoutProps) {
     };
   }, [liveCatalog]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The catalog and cache reason govern scans; refreshApps is recreated on every render.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Catalog changes govern scans; refreshApps is recreated on every render.
   useEffect(() => {
     setInstallations(null);
-    if (liveCatalog && catalogState.catalog) refreshApps();
+    if (liveCatalog && (canScanOfficial || privateLayers)) refreshApps();
     function onFocus() {
       refreshApps();
     }
@@ -1311,7 +1320,7 @@ export default function App(props: FlyoutProps) {
       scanId.current++;
       window.removeEventListener('focus', onFocus);
     };
-  }, [liveCatalog, catalogState.catalog, catalogState.reason]);
+  }, [liveCatalog, catalogState.catalog, canScanOfficial, privateLayers]);
 
   if (!liveCatalog) return <FlyoutPanel {...props} news={props.news ?? (native ? [] : sampleNews)} />;
   const byId = new Map((installations ?? []).map((item) => [item.id, item]));
@@ -1328,23 +1337,32 @@ export default function App(props: FlyoutProps) {
       ]),
   );
   const catalog = catalogState.catalog;
-  const projected = catalog ? projectCatalog(catalog, known) : { apps: [] };
-  const selection = catalog ? selectOfficialNews(catalog) : { items: [], validKeys: undefined };
-  const apps = projected.apps.map((app) => ({
-    ...app,
-    installationState: byId.get(app.id)?.state ?? ('unknown' as const),
-    installationReason: byId.get(app.id)?.reason,
-    runningState: byId.get(app.id)?.runningState ?? ('unknown' as const),
-    canOpen: byId.get(app.id)?.canOpen === true,
-    openReason: byId.get(app.id)?.openReason ?? undefined,
-  }));
+  const official = catalog ? projectCatalog(catalog, canScanOfficial ? known : {}).apps : [];
+  const officialIds = new Set(official.map(({ id }) => id));
+  // The official render and the native precedence read complete independently.
+  const sources = privateCatalog.sources.map((source) => ({ ...source, apps: source.apps.filter(({ id }) => !officialIds.has(id)) }));
+  const privateApps = projectPrivateCatalog(sources, known, privateCatalog.images);
+  const selection = catalog || sources.length ? selectOfficialNews(catalog, undefined, sources) : undefined;
+  const apps = [...official, ...privateApps].map((app) => {
+    const observed = app.source === 'private' || canScanOfficial ? byId.get(app.id) : undefined;
+    return {
+      ...app,
+      installationState: observed?.state ?? ('unknown' as const),
+      installationReason: observed?.reason,
+      runningState: observed?.runningState ?? ('unknown' as const),
+      canOpen: observed?.canOpen === true,
+      openReason: observed?.openReason ?? undefined,
+    };
+  });
   const installedStateKnown = installations !== null && apps.every((app) => app.installationState !== 'unknown');
   return (
     <FlyoutPanel
       {...props}
       apps={apps}
-      news={selection.items}
-      validNewsKeys={selection.validKeys}
+      news={selection?.items ?? []}
+      validNewsKeys={privateCatalog.pending || privateCatalog.failed ? undefined : selection?.validKeys}
+      newsPending={catalogState.status === 'loading' || privateCatalog.pending}
+      privateSources={privateCatalog}
       catalogState={catalogState}
       onCatalogRetry={retry}
       onAppsRefresh={refreshApps}

@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Language, QuickActionsApp, QuickActionsAppSetting, QuickActionsMode } from '../model';
+import { privateImageUrl } from '../catalog/private-sources';
 import { type RegistryApp, type RegistryItem, type RegistrySnapshot, subscribeRegistry } from '../shell/registry';
 
 interface Opened {
@@ -99,6 +100,7 @@ function appIconUrl({ source, iconUrl }: QuickActionsApp) {
     // Match the native PNG/ICO data URL allowlist used by the local-app views.
     return /^data:image\/(?:png|x-icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(iconUrl) ? iconUrl : undefined;
   }
+  if (source === 'private') return privateImageUrl(iconUrl);
   return source === 'catalog' && iconUrl.startsWith('https://') ? iconUrl : undefined;
 }
 

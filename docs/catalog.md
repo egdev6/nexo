@@ -131,8 +131,8 @@ ignore a v5 cache like any invalid one. Old cache files are ignored. Offline or 
 use the valid cache with a stale warning; without one the hub offers retry. A corrupt cache is ignored
 and a write failure is surfaced. The native installer always fetches fresh data and revalidates its
 selection before execution; it does not authorize installation from cache. The loader rejects
-redirects and presents a valid empty catalog as an empty state. The quick-actions widget takes catalog
-actions from the cached document, so they are available only while v5 is the last valid load.
+redirects and presents a valid empty catalog as an empty state. The widget takes official catalog
+actions from the cached document, so they are available only while v5 is the last valid official load.
 Browser-only design preview uses labeled sample data.
 
 The public repository continues to publish `catalog.json`, `v2/catalog.json`, `v3/catalog.json` and
@@ -140,14 +140,29 @@ The public repository continues to publish `catalog.json`, `v2/catalog.json`, `v
 0.3.x for v4. Do not replace a versioned endpoint in place with a newer schema. Editing a catalog
 updates installs on their next start without a Nexo release, provided the format stays compatible.
 GitHub Pages CORS allows the webview fetch and its cache policy can delay changes. The webview CSP
-allows catalog fetches and images only from `https://egdev6.github.io`, the origin of both feeds.
+allows remote catalog fetches and image requests only to `https://egdev6.github.io`, the origin of both feeds.
 
-HTTPS and validation protect transport and shape, not publisher identity. The catalog has no
-signature, mandatory installer hashes or key rotation/revocation mechanism. The updater key is
+HTTPS and validation protect transport and shape, not publisher identity. The official catalog has
+no signature, mandatory installer hashes or key rotation/revocation mechanism. The updater key is
 metadata; the installer verifies its detached signature before execution and asks for native user
-confirmation. Third-party sources require a separate security design; the proposal for private
-sources signed with a key the user pins is in [private-sources.md](private-sources.md). Remote
-strings are displayed as text; nothing is installed without confirmation.
+confirmation. Remote strings are displayed as text; nothing is installed without confirmation.
+
+## Private signed sources
+
+**Settings › Sources** shows the read-only official catalog and lets you add up to eight signed
+private catalogs from an HTTPS address or a local file. Choose or paste the author's public key
+from a separate channel, check the source, and review the label, key ID and apps before saving.
+See [private-sources.md](private-sources.md) for the private v5 profile and signing requirements,
+and [troubleshooting.md](troubleshooting.md#private-catalog-sources) for states and fixes.
+
+The official catalog wins duplicate IDs, then private sources win in the order they were added.
+Each ignored ID is reported on the source that lost. Private apps appear in Catalog, in My apps
+when detected or connected, and with their declared actions in the widget when available. They
+can be opened, but not installed, updated or closed from their catalog entries. Verified private
+news joins official news in Novedades and is labeled with its source. Native code verifies the
+catalog, caches its validated pictures and supplies them as data URLs: the webview never asks the
+official banner host for a private ID. The official schema, cache and install pipeline do not
+change.
 
 ## Publication and adding an app
 

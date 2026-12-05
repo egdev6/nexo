@@ -8,7 +8,7 @@ export interface DiscoveryLinks {
   youtube?: string;
 }
 
-export interface HubApp {
+interface HubAppFields {
   id: string;
   name: string;
   installed: boolean;
@@ -21,8 +21,6 @@ export interface HubApp {
   tagline?: string;
   tags?: string[];
   links?: DiscoveryLinks;
-  /** Official catalog capability is separate from source and installed state. */
-  source?: 'official' | 'local';
   catalogIntegration?: 'full' | 'update' | 'launch';
   /** Compatibility flag for installation; running evidence is represented independently. */
   statusKnown?: boolean;
@@ -38,9 +36,16 @@ export interface HubApp {
   featured?: boolean;
 }
 
+export type HubApp = HubAppFields &
+  ({ source: 'private'; sourceId: string; sourceLabel: string } | { source?: 'official' | 'local'; sourceId?: never; sourceLabel?: never });
+
+export const isCatalogApp = (app: HubApp) => app.source === 'official' || app.source === 'private';
+
 export interface NewsItem {
   id: string;
   appId: string;
+  appName?: string;
+  privateSource?: { id: string; label: string };
   badge: 'Nuevo' | 'Destacada' | 'Actualización';
   title: string;
   text: string;
@@ -83,11 +88,13 @@ export interface QuickActionsAppSetting {
 export interface QuickActionsApp {
   id: string;
   name: string;
-  source: 'catalog' | 'local' | 'connected';
+  source: 'catalog' | 'private' | 'local' | 'connected';
+  sourceId?: string;
+  sourceLabel?: string;
   connected: boolean;
   responsive: boolean;
   launchable: boolean;
-  /** Catalog icon URL or a validated local PNG/ICO data URL. */
+  /** Official HTTPS icon URL, or a validated private or local data URL. */
   iconUrl?: string;
   /** Live menu, then catalog declarations, then cached actions; null if unknown. */
   actions: { id: string; label: string; icon?: string; group?: string }[] | null;

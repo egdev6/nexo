@@ -1,9 +1,7 @@
 # Private signed catalog sources
 
-> Status: **proposed design** (issue #120); D1, D3 and D6 are decided, the other decisions in §9 are open for review.
-> The hub core (private profile, signature and freshness checks, cache, states, pictures and the commands over
-> `privateSources`) is implemented in #121 PR 1, and the effective catalog (the native half of PR 2) after it: see §10.
-> The webview is the other half of PR 2. The official catalog ([catalog.md](catalog.md)) does not change.
+> Status: **implemented in the hub** (issue #121; real WebView2 verification pending). See §10 for the implementation
+> notes and wire contract. The official catalog ([catalog.md](catalog.md)) does not change.
 > Implementation: #121 (hub), #122 (signing tool, first private catalog), #123 (token for private repositories).
 
 A *private source* is a catalog the user adds on purpose, from an HTTPS URL or a local file, so that apps that
@@ -142,11 +140,10 @@ data URL on demand (`private_app_image`), the pattern of `local_app_icon` (`web/
 | Cache | Per source and app (§5), removed with the source; downloaded again only if the URL changed or the file is missing. One bad image never fails the source: the app shows its initial (`web/catalog/index.tsx:36-38`) |
 | CSP | Unchanged: `img-src` already allows `data:` and the webview never fetches these URLs (`apps/hub/src-tauri/tauri.conf.json:47`) |
 
-#121 must change two existing behaviors. Cards and the news popup build the banner from the app id,
-`https://egdev6.github.io/nexo-catalog/banners/<id>.webp` (`web/catalog/index.tsx:17-19,24`, `web/news/index.tsx:17`),
-and `artUrl` is never rendered (`web/catalog/mapping.ts:26`): a private id would request a banner that does not exist
-from the official host and leak the id, so private apps use the art data URL. And the widget accepts `data:` icons only
-for local apps (`web/quick-actions/use-quick-actions.ts:96-103`).
+Catalog cards and news slides share an artwork renderer (`web/catalog/artwork.tsx`). Its official banner URL
+(`https://egdev6.github.io/nexo-catalog/banners/<id>.webp`) is never built for a private ID. A private entry uses
+only its validated art or icon data URL and falls back to its initial. The widget accepts native private icon
+data URLs in addition to the existing official HTTPS and local PNG/ICO formats.
 
 ## 5. Data model and commands
 
@@ -190,8 +187,8 @@ natively under opaque tokens with a 10-minute lifetime, as for local apps (`nati
 | `private_source_list`, `_refresh`, `_remove` | Rows with state and warnings; check one or all sources; delete the entry and its directory |
 | `private_catalog_apps`, `private_app_image` | The effective private apps, deduplicated (§6) and projected; one validated image as a data URL |
 
-The webview never supplies a path, a cache path, a source id or raw catalog or signature bytes; native code does all
-fetching, verification, parsing, caching and image validation, and emits `private-sources-changed` when a refresh ends.
+The webview never supplies a path, a cache path, a new source id or raw catalog or signature bytes; native code does all
+fetching, verification, parsing, caching and image validation, and emits `private-sources-changed` on changes.
 
 ## 6. Identity and precedence (S7)
 
@@ -235,14 +232,13 @@ shows one notice, opening Settings › Sources, when a source is *Key changed*, 
 *Unreachable*; *Offline* and *Older catalog rejected* appear only in Settings. Sources refresh at the official
 catalog's moments (view start, **Retry**, flyout open more than 5 minutes after the last success,
 `web/App.tsx:670-675,1238,1290-1296`) and on **Check again**, in parallel and never delaying the official load; there is
-no timer. Only *Verified* sources feed the automatic Novedades popup, as that popup is skipped while the official
-catalog is stale (`web/App.tsx:921`).
+no timer. Only *Verified* private sources feed the automatic Novedades popup. The official feed keeps its existing
+stale-copy behavior.
 
-**Where in Settings (D6, decided).** A new **Sources** tab (*Fuentes*) after Local apps; today there are five: General,
-Appearance, Widget, Local apps and About (`web/settings/index.tsx:56-58,355-372`). General holds quick switches and
-Local apps is for executables picked on this PC; an add, preview and remove list with trust prompts fits neither. The
-tab lists the official catalog as a read-only first row, then the private sources. **#121 must check that six tabs fit
-the 600 px window** (`apps/hub/src-tauri/tauri.conf.json:18`); that was not verified.
+**Where in Settings (D6, decided).** The **Sources** tab (*Fuentes*) is after Local apps and before About. The tab
+lists the official catalog as a read-only first row, then the private sources. Rows show the date and state, the
+key ID in four groups of four uppercase hexadecimal digits, the last check, and counts such as “1 of 2 apps”
+when a duplicate is ignored. The design system's Tabs can scroll horizontally when six labels do not fit.
 
 **Add** (**Add private source**):
 
@@ -251,18 +247,17 @@ the 600 px window** (`apps/hub/src-tauri/tauri.conf.json:18`); that was not veri
    to compare with what the owner published.
 2. **Check source.** Native fetches both files, verifies, parses and evaluates precedence, with progress and cancel (at
    most 8 s); nothing is stored. Errors are specific, such as another key (both ids shown) or the first catalog error.
-3. *Preview*, with no images yet: a required label, the location, the key id (large, with **Show full key**), the catalog
-   date, the apps (name, id, version) and the warnings (duplicates ignored with the winner named, apps with no entry for
-   this OS, install fields present but unused). **Add source** writes the cache and the entry, downloads images in the
-   background and shows *Verified*; **Cancel** stores nothing.
+3. *Preview*, with no images yet: an editable label suggested from the URL host or file name, the location, the key
+   ID (copy without spaces; **Show full key**), the catalog date, apps (name, ID, version, action count), and warnings
+   (duplicates with the winner named, no entry for this OS, install fields present but unused). **Add source** saves
+   the cache and entry, and downloads images in the background. **Cancel** stores nothing.
 
-**Review and remove.** A row expands to location, key id and full key, date, last check, warnings and apps, with **Check
-again**, **Remove**, **Review new key** (*Key changed*) and **Details** (*Invalid signature*, *Invalid catalog*).
-**Review new key** runs the check against the existing source and shows the preview with both key ids; **Replace key**
-swaps key and cache together. **Remove** confirms first ("Remove *label*? Its apps disappear from Nexo. Apps installed
-on this PC are not affected."), deletes the entry and its directory, and the apps leave the catalog, Mis apps and the
-widget; widget choices stay stored (`web/quick-actions/use-quick-actions.ts:108-110`) and local apps linked by Protocol
-ID keep working.
+**Review and remove.** **Review** opens a dialog with the location, key ID and full key, date, last check, warnings
+and apps. **Check again** retries a source, and **Check all** is available in the tab. For *Key changed*, **Review**
+compares the pinned and reported key IDs, then checks the key supplied by the user against the existing location.
+**Replace key** swaps the key and cache together after previewing; it never adopts a key automatically. **Remove**
+asks for confirmation with **Cancel** focused first. The source's catalog entries leave Catalog, Mis apps and
+the widget; widget choices stay stored and apps installed on this PC or linked by Protocol ID are not removed.
 
 ## 8. Hosting
 
@@ -491,8 +486,8 @@ consumes the contract at the end of this part; no webview code changed here.
   `iconUrl` is the data URL of the cached icon (never the address the catalog wrote), and absent when there is none.
   Reading the widget's list for a launch asks for no pictures.
 - **A key review is judged at its source's own place:** after the sources before it, not after all of them.
-- **`nexo.appNotOfficial` still says "not in the official catalog"** (`apps/hub/src/i18n/messages.json`, outside this
-  part); with private apps openable the text can say "the catalog".
+- **`nexo.appNotOfficial` is still the native identifier.** The webview half updates the shared text to say “the
+  catalog” rather than “the official catalog”.
 
 **Contract for the webview.** Field names are camelCase and optional fields are `null` unless noted. Nothing here
 carries a path, an install field, a picture address or raw bytes.
@@ -557,6 +552,15 @@ interface PrivateCatalogApp {
   popup (§7). `local_apps_list` can now answer `duplicateOf` with a private app's id; the Local apps view looks the name
   up in the catalog list it is given and falls back to the id, so pass the private apps there too.
 
+### PR 2, webview half
+
+`web/catalog/use-private-catalog.ts` reads private apps and rows independently of the official web load and
+again on native changes and after each official load. `web/catalog/mapping.ts` marks private apps with their
+source ID and label; only the official projection participates in install and update. The widget consumes the
+private data URL from its own native list, without access to the private-source commands. `web/settings/sources.tsx`
+uses those commands to preview, save, check, re-pin and remove sources; a cancelled check discards its result
+without confirming a token. The Spanish and English flows use the design system's Dialog and AlertDialog.
+
 ## Verification notes
 
 Read and cited at commit `6e3b925`; nothing was built, run or tested when this was written, and only `docs/` changed.
@@ -566,6 +570,6 @@ the trusted comment `timestamp:<unix>` and `file:<name>`; that signature verifie
 and the key id read from the key record, as sixteen hex digits of the little-endian number, equals the id printed in the
 comment of every key file used (`apps/hub/src-tauri/tests/fixtures/README.md` says how the fixtures were made). Not
 verified: the `.pub` file name the CLI's `--write-keys` writes (#122 pins the commands); that minisign key ids are random
-(§2); that a sixth Settings tab fits in 600 px (§7); the official catalog never having loaded (§6), a design statement;
-and everything compiled only for Windows (the file dialog, the real file system and the command registration), which the
-Linux build cannot compile.
+(§2). A Chromium check of the built hub with Barlow loaded showed all six Settings tabs without horizontal overflow
+in Spanish and English at 600 px, and at 583 px to allow for a 17 px scrollbar. The native Windows dialogs,
+clipboard behavior and layout in the actual WebView2 flyout still need the maintainer's check.

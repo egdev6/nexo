@@ -1,8 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { AppIcon, Badge, Button, Carousel, Checkbox, Dialog, DialogContent, Field, VisuallyHidden } from '@egdev/ui';
-import type { NewsItem, NewsPopupProps } from '../model';
-import { catalogBannerUrl } from '../catalog';
+import { Badge, Button, Carousel, Checkbox, Dialog, DialogContent, Field, Text, VisuallyHidden } from '@egdev/ui';
+import type { HubApp, NewsItem, NewsPopupProps } from '../model';
+import { CatalogArtwork } from '../catalog/artwork';
 import { formatNumber, t } from '../i18n';
 import { useLocale } from '../i18n/use-locale';
 import './news.css';
@@ -10,24 +10,27 @@ import './news.css';
 const focusableSelector =
   'button:not([disabled]), input:not([disabled]), a[href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-type Props = NewsPopupProps & { seenKeys?: ReadonlySet<string> };
-type SlideItem = NewsItem & { appName?: string };
+type Props = NewsPopupProps & { apps?: HubApp[]; seenKeys?: ReadonlySet<string> };
 
-function NewsBanner({ item }: { item: SlideItem }) {
-  const banner = catalogBannerUrl(item.appId);
-  const [failed, setFailed] = useState(false);
+function NewsBanner({ item, apps }: { item: NewsItem; apps?: HubApp[] }) {
+  const provider = item.privateSource;
+  const app = provider && apps?.find((app) => app.id === item.appId && app.source === 'private' && app.sourceId === provider.id);
   return (
     <div className="news-hero" aria-hidden="true">
-      {banner && !failed ? (
-        <img src={banner} alt="" onError={() => setFailed(true)} />
-      ) : (
-        <AppIcon size="lg" monogram={(item.appName ?? item.title).trim().charAt(0).toUpperCase()} />
-      )}
+      <CatalogArtwork
+        app={{
+          id: item.appId,
+          name: item.appName ?? item.title,
+          source: provider ? 'private' : 'official',
+          artUrl: app ? app.artUrl : undefined,
+          iconUrl: app ? app.iconUrl : undefined,
+        }}
+      />
     </div>
   );
 }
 
-function OpenNews({ items, onClose, dontShow, onDontShowChange, onShown, onCatalog, stale, seenKeys }: Omit<Props, 'open'>) {
+function OpenNews({ apps, items, onClose, dontShow, onDontShowChange, onShown, onCatalog, stale, seenKeys }: Omit<Props, 'open'>) {
   const locale = useLocale();
   const position = (current: number, total: number, label: string) =>
     t(locale, 'news.position', { current: formatNumber(locale, current), total: formatNumber(locale, total), label });
@@ -40,7 +43,7 @@ function OpenNews({ items, onClose, dontShow, onDontShowChange, onShown, onCatal
     instructions: t(locale, 'news.instructions'),
     position,
   };
-  // Official news arrives newest-first; the popup always shows at most four items.
+  // Catalog news arrives newest-first; the popup always shows at most four items.
   const displayed = items.slice(0, 4);
   const ids = JSON.stringify(displayed.map((item) => item.id));
   const [selection, setSelection] = useState({ ids, index: 0 });
@@ -120,12 +123,17 @@ function OpenNews({ items, onClose, dontShow, onDontShowChange, onShown, onCatal
   function slideContent(item: NewsItem, active = true) {
     return (
       <article className="news-slide" aria-hidden={active ? undefined : true} inert={!active}>
-        <NewsBanner key={item.appId} item={item} />
+        <NewsBanner key={item.appId} item={item} apps={apps} />
         <Badge tone="brand">
           {t(locale, item.badge === t('es', 'news.new') ? 'news.new' : item.badge === t('es', 'news.featured') ? 'news.featured' : 'news.update')}
         </Badge>{' '}
         {!viewed.has(item.id) && <Badge tone="brand">{t(locale, 'news.unseen')}</Badge>}
         <h3>{item.title}</h3>
+        {item.privateSource && (
+          <Text variant="body" foreground="secondary">
+            {t(locale, 'sources.attribution', { name: item.privateSource.label })}
+          </Text>
+        )}
         <p>{item.text}</p>
       </article>
     );
@@ -142,7 +150,7 @@ function OpenNews({ items, onClose, dontShow, onDontShowChange, onShown, onCatal
           }}
         >
           <DialogContent container={container} overlayScope="container" title={t(locale, 'news.title')} dismissLabel={t(locale, 'news.close')}>
-            {stale && <p role="status">{t(locale, 'catalog.stale')}</p>}
+            {stale && !current?.privateSource && <p role="status">{t(locale, 'catalog.stale')}</p>}
             <div className="news-carousel">
               {displayed.length === 0 ? (
                 <p>{t(locale, 'news.empty')}</p>

@@ -103,7 +103,7 @@ it.each([
 
 it('places Widget after Appearance and moves the shortcut and mode out of General', () => {
   setup();
-  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Apariencia', 'Widget', 'Apps locales', 'Acerca de']);
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Apariencia', 'Widget', 'Apps locales', 'Fuentes', 'Acerca de']);
   const general = within(screen.getByRole('tabpanel', { name: 'General' }));
   expect(general.getAllByRole('region')).toEqual([general.getByRole('region', { name: 'General' })]);
   expect(general.queryByRole('button', { name: 'Atajo' })).toBeNull();
@@ -201,6 +201,10 @@ it('switches the settings sections with the keyboard and shows their content', a
   expect(screen.getByText('No hay apps locales.')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Añadir app' }).hasAttribute('disabled')).toBe(true);
   fireEvent.keyDown(localApps, { key: 'ArrowRight' });
+  const sources = screen.getByRole('tab', { name: 'Fuentes' });
+  await waitFor(() => expect(document.activeElement).toBe(sources));
+  expect(screen.getByText('Catálogo oficial')).toBeTruthy();
+  fireEvent.keyDown(sources, { key: 'ArrowRight' });
   const about = screen.getByRole('tab', { name: 'Acerca de' });
   await waitFor(() => expect(document.activeElement).toBe(about));
   expect(screen.getByText(`Versión ${buildVersion}`)).toBeTruthy();
@@ -325,11 +329,11 @@ it.each([
 
 it.each([
   ['es', 'Iniciar con Windows', 'Se comprueba con el sistema', 'startWithWindows', true],
-  ['es', 'Mostrar novedades al abrir', 'Muestra las novedades del catálogo oficial cada vez que abres el panel.', 'showNewsOnOpen', false],
+  ['es', 'Mostrar novedades al abrir', 'Muestra las novedades del catálogo y de las fuentes privadas verificadas al abrir el panel.', 'showNewsOnOpen', false],
   ['es', 'Ocultar apps locales', 'No mostrar la sección Apps locales en Mis apps', 'hideLocalApps', true],
   ['es', 'Interfaz compacta', 'Reduce el espacio entre secciones', 'compact', true],
   ['en', 'Start with Windows', 'Checked with the system', 'startWithWindows', true],
-  ['en', 'Show news on opening', 'Shows official catalog news whenever you open the panel.', 'showNewsOnOpen', false],
+  ['en', 'Show news on opening', 'Shows catalog news and news from verified private sources when you open the panel.', 'showNewsOnOpen', false],
   ['en', 'Hide local apps', 'Do not show the Local apps section in My apps', 'hideLocalApps', true],
   ['en', 'Compact interface', 'Reduce spacing between sections', 'compact', true],
 ] as const)('uses a trailing choice for %s %s with its associated hint and working label', (locale, name, hint, key, value) => {
@@ -384,7 +388,7 @@ it('describes news on every panel opening without suggesting a nonexistent news 
   setup();
   const toggle = screen.getByRole('switch', { name: 'Mostrar novedades al abrir' });
   const description = document.getElementById(toggle.getAttribute('aria-describedby')!);
-  expect(description?.textContent).toBe('Muestra las novedades del catálogo oficial cada vez que abres el panel.');
+  expect(description?.textContent).toBe('Muestra las novedades del catálogo y de las fuentes privadas verificadas al abrir el panel.');
 });
 
 it('changes language without the settings row styling the radio internals', () => {
