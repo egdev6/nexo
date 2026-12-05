@@ -38,12 +38,18 @@ fn the_widget_window_is_denied_every_command_before_it_runs() {
     }
 }
 
+/// A Rust source read with `include_str!`, with CRLF turned into LF: a Windows checkout with
+/// `core.autocrlf` (as on the CI runner) has CRLF line endings, which these text checks must not see.
+fn source(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 /// The source of the commands, split at each `#[tauri::command]`.
-fn command_bodies() -> Vec<&'static str> {
-    include_str!("commands.rs")
+fn command_bodies() -> Vec<String> {
+    source(include_str!("commands.rs"))
         .split("#[tauri::command]")
         .skip(1)
-        .map(|segment| segment.split("#[cfg(test)]").next().unwrap())
+        .map(|segment| segment.split("#[cfg(test)]").next().unwrap().to_owned())
         .collect()
 }
 
@@ -64,7 +70,7 @@ fn every_command_reaches_private_sources_only_through_the_context_that_checks_th
         );
     }
     // And the context authorizes before it touches anything.
-    let source = include_str!("commands.rs");
+    let source = source(include_str!("commands.rs"));
     let constructor = source
         .split("fn new(\n        app: &AppHandle,")
         .nth(1)
@@ -136,7 +142,7 @@ fn the_webview_sends_ids_tokens_and_text_but_never_a_path_a_cache_location_or_by
 
 #[test]
 fn every_command_is_registered_in_the_windows_handler_and_none_is_exposed_to_the_widget() {
-    let lib = include_str!("../lib.rs");
+    let lib = source(include_str!("../lib.rs"));
     for command in COMMANDS {
         let registered = format!("private_sources::commands::{command}");
         assert_eq!(lib.matches(&registered).count(), 1, "{command}");
@@ -168,11 +174,11 @@ fn the_background_task_cannot_reach_the_picture_sync_without_its_guard() {
     // `images::sync` needs a guard. The only caller outside tests is `service::sync_images`, which
     // supplies the one that checks the source is still stored as planned and that the work is the
     // newest: the commands go through it and never call the sync themselves.
-    let commands = include_str!("commands.rs");
+    let commands = source(include_str!("commands.rs"));
     let commands = commands.split("#[cfg(test)]").next().unwrap();
     assert!(!commands.contains("images::sync("));
     assert!(commands.contains("service::sync_images("));
-    let service = include_str!("service.rs");
+    let service = source(include_str!("service.rs"));
     let service = service.split("#[cfg(test)]").next().unwrap();
     assert_eq!(service.matches("images::sync(").count(), 1);
     for other in ["cache.rs", "verify.rs", "fetch.rs", "entry.rs", "state.rs"] {
