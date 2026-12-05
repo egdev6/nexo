@@ -307,7 +307,9 @@ async fn confirming_stores_the_cache_and_the_entry_and_the_source_is_verified() 
         ]
     );
     let work = done.images.unwrap();
-    assert_eq!(work.source_id, "private-1");
+    assert_eq!(work.source.id, "private-1");
+    assert_eq!(work.source.label, "My apps");
+    assert_eq!(work.source.location, Location::Url(URL.into()));
     assert_eq!(work.jobs.len(), 3);
     assert_eq!(work.jobs[0].kind, Kind::Icon);
     // The settings document keeps its version and gained only the array.
@@ -1329,7 +1331,7 @@ async fn refreshing_all_sources_checks_each_one_alone() {
     // Only the source whose copy was replaced asks for pictures.
     assert_eq!(
         work.iter()
-            .map(|work| work.source_id.as_str())
+            .map(|work| work.source.id.as_str())
             .collect::<Vec<_>>(),
         ["private-1"]
     );
@@ -1979,7 +1981,14 @@ fn serve_pictures(world: &World, icon: &[u8]) {
 }
 
 async fn sync_pictures(world: &World, work: ImageWork) {
-    images::sync(&world.network, &world.cache, &work.source_id, &work.jobs).await;
+    sync_images(
+        &world.network,
+        &world.cache,
+        &world.runtime,
+        &world.store,
+        &work,
+    )
+    .await;
 }
 
 /// Add a source from `url`, serving `doc`, and return what confirm asked to be fetched.
@@ -2111,7 +2120,14 @@ async fn a_replaced_copy_asks_for_the_pictures_it_needs_and_a_rejected_one_asks_
     let done = refreshed(&world, "private-1").await;
     let work = done.images.unwrap();
     world.network.clear_requests();
-    let results = images::sync(&world.network, &world.cache, &work.source_id, &work.jobs).await;
+    let results = sync_images(
+        &world.network,
+        &world.cache,
+        &world.runtime,
+        &world.store,
+        &work,
+    )
+    .await;
     assert_eq!(world.network.requests(), [THIRD_ART_URL]);
     assert_eq!(results.len(), 4);
     // A rejected catalog asks for nothing at all.
@@ -2125,15 +2141,349 @@ async fn removing_a_source_takes_its_pictures_with_it() {
     let world = World::new();
     let work = add_from(&world, URL, &doc_1(), "Mine").await;
     serve_pictures(&world, PNG);
-    sync_pictures(&world, work).await;
+    sync_pictures(&world, work.clone()).await;
     assert!(picture(&world, "example-app", Icon).is_some());
     let images_dir = world.cache.images_dir("private-1").unwrap();
     assert!(images_dir.exists());
     remove(&world.env(), "private-1").unwrap();
     assert!(!images_dir.exists());
     assert_eq!(picture(&world, "example-app", Icon), None);
-    // Pictures that were still arriving when the source was removed are not stored.
-    let late = images::sync(&world.network, &world.cache, "private-1", &[]).await;
-    assert!(late.is_empty());
+    // Work planned before the removal that is still running afterwards stores nothing and gets no
+    // folder back.
+    world.network.clear_requests();
+    let late = sync_images(
+        &world.network,
+        &world.cache,
+        &world.runtime,
+        &world.store,
+        &work,
+    )
+    .await;
+    assert_eq!(late.len(), work.jobs.len());
+    assert!(
+        late.iter()
+            .all(|(_, outcome)| *outcome == images::Outcome::Superseded)
+    );
+    assert!(world.network.requests().is_empty());
+    assert!(!world.cache.source_dir("private-1").unwrap().exists());
+}
+
+// ---- background work against a source that changed meanwhile -----------------------------------
+
+const OTHER_LOCATION: &str = "https://other.example.com/nexo/catalog.json";
+
+/// The parts of a [`World`] that a hook, which runs while a network request is pending, may use:
+/// references to what is `Sync`, so the hook is `Send`.
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    store: &'a Store,
+    lock: &'a ConfigLock,
+    cache: &'a Cache,
+    runtime: &'a Runtime,
+    files: &'a FakeFiles,
+    network: &'a FakeNetwork,
+    clock: Clock,
+}
+
+impl<'a> Parts<'a> {
+    fn env_over<N: Network>(&self, network: &'a N) -> Env<'a, N, FakeFiles> {
+        Env {
+            network,
+            files: self.files,
+            store: self.store,
+            config_lock: self.lock,
+            cache: self.cache,
+            runtime: self.runtime,
+            platform: "windows-x86_64",
+            clock: self.clock,
+        }
+    }
+
+    fn env(&self) -> Env<'a, FakeNetwork, FakeFiles> {
+        self.env_over(self.network)
+    }
+}
+
+impl World {
+    fn parts(&self) -> Parts<'_> {
+        Parts {
+            store: &self.store,
+            lock: &self.lock,
+            cache: &self.cache,
+            runtime: &self.runtime,
+            files: &self.files,
+            network: &self.network,
+            clock: self.env().clock,
+        }
+    }
+}
+
+/// What is left when the source `private-1` is removed and another one takes its id: the same
+/// key, another place and a copy of its own.
+fn replace_with_another_source(parts: Parts<'_>) {
+    remove(&parts.env(), "private-1").unwrap();
+    let doc = doc_1();
+    let verified =
+        crate::private_sources::verify::verify(&key_a(), doc.catalog, Some(&doc.signature), T0)
+            .unwrap();
+    parts.cache.write("private-1", &verified, T0_TEXT).unwrap();
+    let mut other = entry_of("Other");
+    other["location"]["value"] = json!(OTHER_LOCATION);
+    parts
+        .store
+        .mutate_private_sources(|entries| {
+            entries.push(other);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn refresh_racing_remove_and_readd_does_not_write_another_location() {
+    let world = World::new();
+    add(&world, "Mine").await;
+    // The place the source was added from now serves a newer catalog ...
+    world.serve(&doc_2());
+    let parts = world.parts();
+    let hooked = Hooked {
+        inner: parts.network,
+        hook: std::sync::Mutex::new(Some(Box::new(move || replace_with_another_source(parts)))),
+    };
+    let env = parts.env_over(&hooked);
+    // ... but by the time it arrives the source is another one, so the result is nobody's.
+    assert_eq!(refresh(&env, "private-1").await.unwrap_err(), NOT_FOUND);
+    assert_eq!(
+        world.copy_text("private-1", &key_a()).unwrap(),
+        doc_1().catalog
+    );
+    assert_eq!(world.entries()[0]["location"]["value"], OTHER_LOCATION);
+    assert_eq!(world.runtime.status("private-1"), None);
+}
+
+#[tokio::test]
+async fn a_key_review_is_not_confirmed_for_a_source_replaced_at_another_location() {
+    let world = World::new();
+    add(&world, "Mine").await;
+    world.serve(&doc_2_key_b());
+    let shown = preview(
+        check(&world.env(), review("private-1", &key_b()))
+            .await
+            .unwrap(),
+    );
+    // Before the user confirms, the source is removed and another takes its id and its key.
+    replace_with_another_source(world.parts());
+    let entries = world.entries();
+    assert_eq!(
+        confirm(&world.env(), &shown.token, None).unwrap_err(),
+        CHANGED
+    );
+    // Nothing fetched from the reviewed place reached the other source.
+    assert_eq!(world.entries(), entries);
+    assert_eq!(
+        world.copy_text("private-1", &key_a()).unwrap(),
+        doc_1().catalog
+    );
+    assert!(world.cache.read("private-1", &key_b()).is_none());
+}
+
+/// Run the pictures of `work` as the background task does.
+async fn run_images<N: Network>(
+    world: &World,
+    network: &N,
+    work: &ImageWork,
+) -> Vec<(Job, images::Outcome)> {
+    sync_images(network, &world.cache, &world.runtime, &world.store, work).await
+}
+
+fn image_files(world: &World, id: &str) -> Vec<String> {
+    let mut names: Vec<String> = match std::fs::read_dir(world.cache.images_dir(id).unwrap()) {
+        Ok(listing) => listing
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => vec![],
+    };
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn pictures_arriving_after_a_source_was_replaced_under_its_id_stay_out_of_the_new_folder() {
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Mine").await;
+    serve_pictures(&world, PNG);
+    let parts = world.parts();
+    let hooked = Hooked {
+        inner: parts.network,
+        hook: std::sync::Mutex::new(Some(Box::new(move || {
+            // While the first picture is on its way the source is removed and another takes its
+            // id. The new source's folder exists because its own pictures have begun.
+            replace_with_another_source(parts);
+            std::fs::create_dir_all(parts.cache.images_dir("private-1").unwrap()).unwrap();
+        }))),
+    };
+    run_images(&world, &hooked, &work).await;
+    assert_eq!(image_files(&world, "private-1"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn pictures_arriving_after_a_source_was_removed_leave_no_folder_behind() {
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Mine").await;
+    serve_pictures(&world, PNG);
+    let parts = world.parts();
+    let hooked = Hooked {
+        inner: parts.network,
+        hook: std::sync::Mutex::new(Some(Box::new(move || {
+            remove(&parts.env(), "private-1").unwrap();
+        }))),
+    };
+    run_images(&world, &hooked, &work).await;
+    assert!(!world.cache.source_dir("private-1").unwrap().exists());
+    assert_eq!(world.entries(), Vec::<Value>::new());
+}
+
+// ---- picture work is superseded by newer work, removal and replacement ---------------------------
+
+fn all_superseded(results: &[(Job, images::Outcome)]) -> bool {
+    !results.is_empty()
+        && results
+            .iter()
+            .all(|(_, outcome)| *outcome == images::Outcome::Superseded)
+}
+
+fn all_stored(results: &[(Job, images::Outcome)]) -> bool {
+    !results.is_empty()
+        && results
+            .iter()
+            .all(|(_, outcome)| *outcome == images::Outcome::Stored)
+}
+
+#[tokio::test]
+async fn newer_work_for_a_source_replaces_older_work_so_the_older_never_prunes() {
+    let world = World::new();
+    let first = add_from(&world, URL, &doc_1(), "Mine").await;
+    serve_pictures(&world, PNG);
+    // The catalog changes before the first work ran: refreshing schedules newer work for it.
+    world.serve(&doc_2());
+    let second = refreshed(&world, "private-1").await.images.unwrap();
+    // The newer work runs first and stores everything the new catalog needs ...
+    sync_pictures(&world, second).await;
+    let stored = image_files(&world, "private-1");
+    assert_eq!(stored.len(), 4);
+    // ... and the older one, arriving late, has nothing to say about a source that moved on: it
+    // asks for nothing and does not prune what the newer one stored.
+    world.network.clear_requests();
+    let late = run_images(&world, &world.network, &first).await;
+    assert!(all_superseded(&late));
+    assert!(world.network.requests().is_empty());
+    assert_eq!(image_files(&world, "private-1"), stored);
+}
+
+#[tokio::test]
+async fn work_planned_before_a_removal_is_stale_even_if_the_same_place_is_added_again() {
+    let world = World::new();
+    let old = add_from(&world, URL, &doc_1(), "Mine").await;
+    remove(&world.env(), "private-1").unwrap();
+    // The same place with the same key takes the same id: nothing about the source differs.
+    let new = add_from(&world, URL, &doc_1(), "Mine again").await;
+    assert_eq!(new.source.id, old.source.id);
+    assert!(new.source.same_origin(&old.source));
+    serve_pictures(&world, PNG);
+    // Yet the new add scheduled its own work, so the older work is out of date.
+    assert!(all_superseded(
+        &run_images(&world, &world.network, &old).await
+    ));
+    assert_eq!(image_files(&world, "private-1"), Vec::<String>::new());
+    assert!(all_stored(&run_images(&world, &world.network, &new).await));
+    assert_eq!(image_files(&world, "private-1").len(), 3);
+}
+
+#[tokio::test]
+async fn work_is_stale_when_the_stored_entry_changed_behind_the_runtimes_back() {
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Mine").await;
+    serve_pictures(&world, PNG);
+    // Nothing went through the runtime, so the work is still the newest scheduled, but the entry
+    // on disk is no longer the source it was planned for.
+    let mut config = world.config();
+    config["privateSources"][0]["location"]["value"] = json!(OTHER_LOCATION);
+    world.write_config(&config);
+    world.network.clear_requests();
+    let results = run_images(&world, &world.network, &work).await;
+    assert!(all_superseded(&results));
+    assert!(world.network.requests().is_empty());
+    assert_eq!(image_files(&world, "private-1"), Vec::<String>::new());
+    // Only the label changing does not make the work stale: it says nothing about the copy.
+    let mut config = world.config();
+    config["privateSources"][0]["location"]["value"] = json!(URL);
+    config["privateSources"][0]["label"] = json!("Renamed");
+    world.write_config(&config);
+    assert!(all_stored(&run_images(&world, &world.network, &work).await));
+}
+
+#[tokio::test]
+async fn work_for_a_source_whose_configuration_cannot_be_read_is_stale() {
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Mine").await;
+    serve_pictures(&world, PNG);
+    // A document from a newer Nexo cannot be read as this version's: say nothing about the source.
+    world.write_config(&json!({"version": 5}));
+    world.network.clear_requests();
+    let results = run_images(&world, &world.network, &work).await;
+    assert!(all_superseded(&results));
+    assert!(world.network.requests().is_empty());
+    assert_eq!(image_files(&world, "private-1"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn work_planned_for_the_old_key_is_stale_after_a_key_review() {
+    let world = World::new();
+    let old = add_from(&world, URL, &doc_1(), "Mine").await;
+    world.serve(&doc_2_key_b());
+    let shown = preview(
+        check(&world.env(), review("private-1", &key_b()))
+            .await
+            .unwrap(),
+    );
+    let new = confirm(&world.env(), &shown.token, None)
+        .unwrap()
+        .images
+        .unwrap();
+    serve_pictures(&world, PNG);
+    assert!(all_superseded(
+        &run_images(&world, &world.network, &old).await
+    ));
+    let stored = run_images(&world, &world.network, &new).await;
+    assert_eq!(stored.len(), 4);
+    assert!(all_stored(&stored));
+}
+
+#[tokio::test]
+async fn a_guarded_step_holds_off_a_removal_until_it_is_done() {
+    use images::Guard as _;
+    let world = World::new();
+    let work = add_from(&world, URL, &doc_1(), "Mine").await;
+    let guard = Current {
+        runtime: &world.runtime,
+        store: &world.store,
+        work: &work,
+    };
+    let parts = world.parts();
+    let (removal, during) = std::thread::scope(|scope| {
+        let mut removal = None;
+        let during = guard.while_current(|| {
+            // The removal starts while the step holds the source: it has to wait for it.
+            removal = Some(scope.spawn(|| remove(&parts.env(), "private-1")));
+            std::thread::sleep(Duration::from_millis(100));
+            (
+                world.entries().len(),
+                world.cache.source_dir("private-1").unwrap().exists(),
+            )
+        });
+        (removal.unwrap().join().unwrap(), during)
+    });
+    assert_eq!(during, Some((1, true)));
+    removal.unwrap();
+    assert_eq!(world.entries(), Vec::<Value>::new());
     assert!(!world.cache.source_dir("private-1").unwrap().exists());
 }

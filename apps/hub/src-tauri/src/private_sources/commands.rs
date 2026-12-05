@@ -113,16 +113,22 @@ fn notify(app: &AppHandle) {
 }
 
 /// Download the pictures of the sources whose copy was replaced, in the background, and tell the
-/// main window when they are in. A source that was removed meanwhile gets nothing back.
+/// main window when they are in. A source that was removed, replaced or checked again meanwhile
+/// gets nothing from the work planned before: see [`service::sync_images`].
 fn start_images(app: &AppHandle, context: &Context, work: Vec<ImageWork>) {
     if work.is_empty() {
         return;
     }
-    let (transport, root, app) = (context.transport.clone(), context.root.clone(), app.clone());
+    let (transport, cache, store, runtime, app) = (
+        context.transport.clone(),
+        Cache::new(context.root.clone()),
+        context.store.clone(),
+        context.runtime.clone(),
+        app.clone(),
+    );
     tauri::async_runtime::spawn(async move {
-        let cache = Cache::new(root);
-        for work in work {
-            images::sync(&*transport, &cache, &work.source_id, &work.jobs).await;
+        for work in &work {
+            service::sync_images(&*transport, &cache, &runtime, &store, work).await;
         }
         notify(&app);
     });

@@ -558,3 +558,243 @@ fn formats_name_their_media_type_and_file_extension() {
         ("image/webp", "webp")
     );
 }
+
+// ---- probe C: no input makes the parsers panic or exceed a limit --------------------------------
+
+/// A fixed-seed generator, so every run sees the same inputs.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+
+    fn bytes(&mut self, count: usize) -> Vec<u8> {
+        (0..count).map(|_| self.next() as u8).collect()
+    }
+
+    /// Between zero and `bound - 1` random bytes.
+    fn some_bytes(&mut self, bound: usize) -> Vec<u8> {
+        let count = self.below(bound);
+        self.bytes(count)
+    }
+}
+
+fn every_fixture() -> [(&'static str, &'static [u8]); 7] {
+    [
+        ("png", PNG),
+        ("jpeg", JPEG),
+        ("lossless jpeg", LOSSLESS_JPEG),
+        ("lossy webp", WEBP_LOSSY),
+        ("lossless webp", WEBP_LOSSLESS),
+        ("webp with alpha", WEBP_ALPHA),
+        ("animated webp", WEBP_ANIMATED),
+    ]
+}
+
+/// Whatever the bytes are, a picture `detect` accepts is within the limit and of the type its
+/// signature names. A panic fails the test by itself.
+fn check_detected(bytes: &[u8], limit: u32, context: &str) {
+    let Some(image) = detect(bytes, limit) else {
+        return;
+    };
+    assert!(
+        (1..=limit).contains(&image.width) && (1..=limit).contains(&image.height),
+        "{context}: {image:?} is over {limit}"
+    );
+    let named = if bytes.starts_with(PNG_SIGNATURE) {
+        Format::Png
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Format::Jpeg
+    } else {
+        Format::Webp
+    };
+    assert_eq!(image.format, named, "{context}");
+}
+
+/// A PNG made of random but well-formed chunks, so the walk gets past the first checks.
+fn noisy_png(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = PNG_SIGNATURE.to_vec();
+    for _ in 0..=rng.below(5) {
+        let kind: &[u8; 4] = [b"IHDR", b"IDAT", b"IEND", b"PLTE", b"tEXt", b"IDAT"][rng.below(6)];
+        let length = if kind == b"IHDR" { 13 } else { rng.below(40) };
+        let data = rng.bytes(length);
+        bytes.extend(chunk(kind, &data));
+    }
+    bytes
+}
+
+/// A JPEG made of random segments with plausible markers and lengths.
+fn noisy_jpeg(rng: &mut Rng) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8];
+    for _ in 0..=rng.below(6) {
+        let marker = [
+            0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xda, 0xdb, 0xe0, 0xfe, 0xd9, 0xdd,
+        ][rng.below(11)];
+        let data = rng.some_bytes(24);
+        bytes.extend([0xff, marker]);
+        bytes.extend(((data.len() + 2) as u16).to_be_bytes());
+        bytes.extend(data);
+        if rng.below(3) == 0 {
+            bytes.extend(rng.some_bytes(12));
+        }
+    }
+    if rng.below(2) == 0 {
+        bytes.extend([0xff, 0xd9]);
+    }
+    bytes
+}
+
+/// A WebP made of random chunks whose declared sizes mostly match, under a matching RIFF size.
+fn noisy_webp(rng: &mut Rng) -> Vec<u8> {
+    let mut body = b"WEBP".to_vec();
+    for _ in 0..=rng.below(4) {
+        let kind: &[u8; 4] = [b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"EXIF", b"ANIM"][rng.below(6)];
+        let data = if kind == b"VP8X" {
+            rng.bytes(10)
+        } else {
+            rng.some_bytes(30)
+        };
+        let declared = if rng.below(4) == 0 {
+            rng.below(60)
+        } else {
+            data.len()
+        };
+        body.extend(kind);
+        body.extend((declared as u32).to_le_bytes());
+        body.extend(&data);
+        if data.len() % 2 == 1 && rng.below(4) != 0 {
+            body.push(0);
+        }
+    }
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((body.len() as u32).to_le_bytes());
+    bytes.extend(body);
+    bytes
+}
+
+#[test]
+fn no_panic_on_truncations_flips_and_noise() {
+    // Every truncation and every single-byte change of the real files.
+    for (name, bytes) in every_fixture() {
+        for length in 0..=bytes.len() {
+            check_detected(&bytes[..length], LIMIT, &format!("{name} cut at {length}"));
+        }
+        for offset in 0..bytes.len() {
+            for xor in [0x01_u8, 0x80, 0xff] {
+                let mut changed = bytes.to_vec();
+                changed[offset] ^= xor;
+                check_detected(&changed, LIMIT, &format!("{name} byte {offset} ^ {xor:#x}"));
+            }
+        }
+    }
+
+    // Bounded random changes of the real files, at three limits.
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let fixtures = every_fixture();
+    for round in 0..20_000 {
+        let (name, bytes) = fixtures[rng.below(fixtures.len())];
+        let mut changed = bytes.to_vec();
+        for _ in 0..=rng.below(4) {
+            let at = rng.below(changed.len());
+            changed[at] = rng.next() as u8;
+        }
+        match rng.below(4) {
+            0 => changed.truncate(rng.below(changed.len() + 1)),
+            1 => {
+                let at = rng.below(changed.len() + 1);
+                changed.insert(at, rng.next() as u8);
+            }
+            2 => {
+                let extra = rng.some_bytes(8);
+                changed.extend(extra);
+            }
+            _ => {}
+        }
+        for limit in [1, 16, LIMIT] {
+            check_detected(&changed, limit, &format!("{name} round {round} at {limit}"));
+        }
+    }
+
+    // Random bodies behind each signature, raw and as well-formed random structure.
+    for signature in [
+        PNG_SIGNATURE,
+        &[0xff, 0xd8, 0xff][..],
+        &b"RIFF\0\0\0\0WEBP"[..],
+    ] {
+        for round in 0..6_000 {
+            let mut bytes = signature.to_vec();
+            let body = rng.some_bytes(300);
+            bytes.extend(body);
+            if signature.starts_with(b"RIFF") {
+                let size = (bytes.len() - 8) as u32;
+                bytes[4..8].copy_from_slice(&size.to_le_bytes());
+            }
+            check_detected(
+                &bytes,
+                LIMIT,
+                &format!("noise behind a signature, round {round}"),
+            );
+        }
+    }
+    for round in 0..15_000 {
+        check_detected(
+            &noisy_png(&mut rng),
+            LIMIT,
+            &format!("random png chunks, round {round}"),
+        );
+        check_detected(
+            &noisy_jpeg(&mut rng),
+            LIMIT,
+            &format!("random jpeg segments, round {round}"),
+        );
+        check_detected(
+            &noisy_webp(&mut rng),
+            LIMIT,
+            &format!("random webp chunks, round {round}"),
+        );
+    }
+}
+
+#[test]
+fn sizes_no_file_can_have_and_files_of_nothing_but_fill_are_refused() {
+    let mut riff = b"RIFF".to_vec();
+    riff.extend(u32::MAX.to_le_bytes());
+    riff.extend(b"WEBPVP8 ");
+    riff.extend(u32::MAX.to_le_bytes());
+    riff.extend([0; 32]);
+    assert_eq!(detect(&riff, LIMIT), None);
+
+    let mut png = PNG_SIGNATURE.to_vec();
+    png.extend(u32::MAX.to_be_bytes());
+    png.extend(b"IHDR");
+    png.extend([0; 32]);
+    assert_eq!(detect(&png, LIMIT), None);
+
+    // A JPEG that is only fill bytes after its signature, and files of only 0xFF.
+    for length in [3, 4, 100, 5000] {
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend(vec![0xff; length]);
+        assert_eq!(detect(&jpeg, LIMIT), None, "{length}");
+        assert_eq!(detect(&vec![0xff; length], LIMIT), None, "{length}");
+    }
+    assert_eq!(detect(&vec![0xff; 70_000], LIMIT), None);
+}
+
+#[test]
+fn every_fixture_respects_the_limit_it_is_given() {
+    // The real pictures are 16 by 12: one pixel under their width, none of them passes.
+    for (name, bytes, _) in samples() {
+        assert!(detect(bytes, 16).is_some(), "{name}");
+        for limit in [0, 1, 11, 12, 15] {
+            assert_eq!(detect(bytes, limit), None, "{name} at {limit}");
+        }
+    }
+}

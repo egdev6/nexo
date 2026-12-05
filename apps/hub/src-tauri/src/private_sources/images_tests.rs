@@ -15,6 +15,25 @@ const ART: &str = "https://images.example.com/example-app/art.webp";
 const SECOND: &str = "https://images.example.com/second-app/icon.jpg";
 const THIRD: &str = "https://images.example.com/third-app/art.png";
 
+/// A guard for a source nobody changes: every step runs.
+struct Open;
+
+impl Guard for Open {
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        Some(action())
+    }
+}
+
+/// The production `sync` with a guard that always says the source is current.
+async fn sync<N: Network>(
+    network: &N,
+    cache: &Cache,
+    source_id: &str,
+    jobs: &[Job],
+) -> Vec<(Job, Outcome)> {
+    super::sync(network, cache, source_id, jobs, &Open).await
+}
+
 struct Fixture {
     _scratch: Scratch,
     cache: Cache,
@@ -729,4 +748,414 @@ fn the_documented_limits_are_the_ones_in_force() {
     assert_eq!((ICON_BYTES, ICON_DIMENSION), (512 * 1024, 512));
     assert_eq!((ART_BYTES, ART_DIMENSION), (1024 * 1024, 2048));
     assert_eq!(SOURCE_BYTES, 16 * 1024 * 1024);
+}
+
+// ---- limits: a source that is full, and how many pictures a source may ask for ------------------
+
+/// A catalog of `apps` apps that each have an icon and art for the Windows platform.
+fn catalog_of(apps: usize) -> nexo_catalog::PrivateCatalog {
+    let apps: Vec<serde_json::Value> = (0..apps)
+        .map(|n| {
+            serde_json::json!({
+                "id": format!("app-{n}"), "name": "App", "tagline": "Tagline", "description": "Text",
+                "tags": [],
+                "iconUrl": format!("https://images.example.com/{n}/icon.png"),
+                "artUrl": format!("https://images.example.com/{n}/art.png"),
+                "integrationLevel": "full", "featured": false, "news": [],
+                "platforms": {"windows-x86_64": {"version": "1.0.0", "releasedAt": "2026-11-20T08:00:00Z"}}
+            })
+        })
+        .collect();
+    let text = serde_json::json!({
+        "schemaVersion": 5, "generatedAt": "2026-12-01T09:30:00Z", "apps": apps
+    })
+    .to_string();
+    let document = nexo_catalog::parse_private_catalog_v5(&text).unwrap();
+    nexo_catalog::project_private_catalog_v5(&document, "windows-x86_64")
+}
+
+#[tokio::test]
+async fn a_source_that_is_full_requests_nothing_more_on_this_pass_or_any_later_one() {
+    let f = fixture();
+    let image = png_of(1024 * 1024, 1, 1);
+    let jobs: Vec<Job> = (0..18)
+        .map(|n| {
+            let url = format!("https://images.example.com/art-{n}.png");
+            f.network.serve(&url, Reply::Ok(image.clone()));
+            job(&format!("app-{n}"), Kind::Art, &url)
+        })
+        .collect();
+    let results = sync(&f.network, &f.cache, "private-1", &jobs).await;
+    // Sixteen fill the source: the two that cannot fit are not even asked for.
+    assert_eq!(f.network.requests().len(), 16);
+    assert_eq!(
+        outcomes(&results)
+            .iter()
+            .filter(|outcome| **outcome == Outcome::Stored)
+            .count(),
+        16
+    );
+    // Nor are they on any later pass: nothing is downloaded only to be thrown away.
+    f.network.clear_requests();
+    let again = sync(&f.network, &f.cache, "private-1", &jobs).await;
+    assert!(f.network.requests().is_empty());
+    assert_eq!(outcomes(&again)[..16], [Outcome::AlreadyCached; 16]);
+    assert!(
+        outcomes(&again)[16..]
+            .iter()
+            .all(|outcome| *outcome == Outcome::OverBudget)
+    );
+}
+
+#[tokio::test]
+async fn a_source_asks_for_at_most_128_pictures() {
+    let f = fixture();
+    let jobs: Vec<Job> = (0..130)
+        .map(|n| {
+            let url = format!("https://images.example.com/{n}.png");
+            f.network.serve(&url, Reply::Ok(PNG.to_vec()));
+            job(&format!("app-{n}"), Kind::Icon, &url)
+        })
+        .collect();
+    let results = sync(&f.network, &f.cache, "private-1", &jobs).await;
+    assert_eq!(f.network.requests().len(), 128);
+    assert_eq!(files_in(&f.cache).len(), 128);
+    assert_eq!(results.len(), 130);
+    assert!(
+        outcomes(&results)[..128]
+            .iter()
+            .all(|outcome| *outcome == Outcome::Stored)
+    );
+}
+
+#[test]
+fn the_plan_stops_at_128_pictures_and_keeps_each_apps_icon_before_its_art() {
+    let jobs = plan(&catalog_of(70));
+    assert_eq!(jobs.len(), 128);
+    assert_eq!(
+        jobs[0],
+        job("app-0", Kind::Icon, "https://images.example.com/0/icon.png")
+    );
+    assert_eq!(
+        jobs[1],
+        job("app-0", Kind::Art, "https://images.example.com/0/art.png")
+    );
+    // The first 64 apps get both pictures; the rest get none.
+    assert_eq!(
+        jobs[127],
+        job("app-63", Kind::Art, "https://images.example.com/63/art.png")
+    );
+    assert_eq!(plan(&catalog_of(64)).len(), 128);
+    assert_eq!(plan(&catalog_of(3)).len(), 6);
+}
+
+// ---- probe F: which URLs are requested ----------------------------------------------------------
+
+#[test]
+fn request_urls_policy() {
+    let long = format!("https://example.com/{}", "a".repeat(2029));
+    let refused = [
+        // Not HTTPS, or not a URL.
+        "http://images.example.com/i.png",
+        "ftp://images.example.com/i.png",
+        "data:image/png;base64,AAAA",
+        "file:///C:/i.png",
+        "javascript:alert(1)",
+        "",
+        "  ",
+        "not a url",
+        "//images.example.com/i.png",
+        "/i.png",
+        // Credentials.
+        "https://user:pass@images.example.com/i.png",
+        "https://user@images.example.com/i.png",
+        "https://:pass@images.example.com/i.png",
+        // Loopback, private and every notation a parser turns into an address.
+        "https://127.0.0.1/i.png",
+        "https://127.0.0.1./i.png",
+        "https://127.1/i.png",
+        "https://0x7f.1/i.png",
+        "https://0x7f000001/i.png",
+        "https://0177.0.0.1/i.png",
+        "https://2130706433/i.png",
+        "https://10.1.2.3/i.png",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/i.png",
+        "https://[0:0:0:0:0:0:0:1]/i.png",
+        "https://[::ffff:127.0.0.1]/i.png",
+        "https://[2001:db8::1]/i.png",
+        "https://\u{ff11}\u{ff12}\u{ff17}.\u{ff10}.\u{ff10}.\u{ff11}/i.png",
+        // localhost in every spelling.
+        "https://localhost/i.png",
+        "https://LOCALHOST./i.png",
+        "https://localhost:8443/i.png",
+        "https://x.localhost/i.png",
+        "https://a.b.LocalHost./i.png",
+        "https://\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}\u{ff48}\u{ff4f}\u{ff53}\u{ff54}/i.png",
+        // Too long.
+        long.as_str(),
+    ];
+    for url in refused {
+        assert_eq!(request_url(url), None, "{url:?}");
+    }
+    // What is requested is the normalized form, which is the one the client reports back.
+    assert_eq!(
+        request_url("https://A.example/i.png").as_deref(),
+        Some("https://a.example/i.png")
+    );
+    for (input, requested) in [
+        (
+            "HTTPS://Images.Example.com/I.png",
+            "https://images.example.com/I.png",
+        ),
+        ("https://images.example.com", "https://images.example.com/"),
+        (
+            "https://images.example.com:443/i.png",
+            "https://images.example.com/i.png",
+        ),
+        (
+            "https://images.example.com:8443/i.png?v=2",
+            "https://images.example.com:8443/i.png?v=2",
+        ),
+        (
+            "https://images.example.com/a/../i.png",
+            "https://images.example.com/i.png",
+        ),
+        ("https://intranet/i.png", "https://intranet/i.png"),
+        // A name that merely contains an address or "localhost" is a DNS name: it is requested,
+        // and a name that resolves to a private address is not stopped (D4).
+        (
+            "https://127.0.0.1.nip.io/i.png",
+            "https://127.0.0.1.nip.io/i.png",
+        ),
+        (
+            "https://localhost.example.com/i.png",
+            "https://localhost.example.com/i.png",
+        ),
+        ("https://mylocalhost/i.png", "https://mylocalhost/i.png"),
+    ] {
+        assert_eq!(request_url(input).as_deref(), Some(requested), "{input}");
+    }
+    // Exactly 2048 bytes still passes.
+    let longest = format!("https://example.com/{}", "a".repeat(2028));
+    assert_eq!(request_url(&longest).as_deref(), Some(longest.as_str()));
+}
+
+// ---- the guard: a sync never touches a source that is no longer the one it was planned for ------
+
+/// A guard for a source that is already stale.
+struct Closed;
+
+impl Guard for Closed {
+    fn while_current<T>(&self, _action: impl FnOnce() -> T) -> Option<T> {
+        None
+    }
+}
+
+/// A guard that lets the first `steps` guarded steps run and then says the source is stale.
+struct Limited {
+    steps: std::sync::Mutex<usize>,
+}
+
+impl Guard for Limited {
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        {
+            let mut left = self.steps.lock().unwrap();
+            if *left == 0 {
+                return None;
+            }
+            *left -= 1;
+        }
+        Some(action())
+    }
+}
+
+#[tokio::test]
+async fn work_that_is_stale_from_the_start_makes_no_folder_and_asks_for_nothing() {
+    let f = fixture();
+    serve_samples(&f.network);
+    let results = super::sync(&f.network, &f.cache, "private-1", &doc_1_jobs(), &Closed).await;
+    assert_eq!(outcomes(&results), [Outcome::Superseded; 3]);
+    assert!(f.network.requests().is_empty());
+    assert!(!f.cache.images_dir("private-1").unwrap().exists());
+    // The source's own folder is not made or removed by a stale sync either.
+    assert!(f.cache.source_dir("private-1").unwrap().exists());
+}
+
+#[tokio::test]
+async fn once_the_work_goes_stale_nothing_more_is_stored_or_pruned_and_nothing_more_is_asked_for() {
+    let f = fixture();
+    let jobs: Vec<Job> = (0..10)
+        .map(|n| {
+            let url = format!("https://images.example.com/{n}.png");
+            f.network.serve(&url, Reply::Ok(PNG.to_vec()));
+            job(&format!("app-{n}"), Kind::Icon, &url)
+        })
+        .collect();
+    let directory = f.cache.images_dir("private-1").unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("stray.png"), b"x").unwrap();
+    // The folder step and the first window are current; the second window is not.
+    let guard = Limited {
+        steps: std::sync::Mutex::new(2),
+    };
+    let results = super::sync(&f.network, &f.cache, "private-1", &jobs, &guard).await;
+    let seen = outcomes(&results);
+    assert_eq!(seen[..4], [Outcome::Stored; 4]);
+    assert_eq!(seen[4..], [Outcome::Superseded; 6]);
+    // The second window was downloaded before the guard said no; the third never was.
+    assert_eq!(f.network.requests().len(), 8);
+    // What was stored while the work was current stays, and the stale work does not prune.
+    let files = files_in(&f.cache);
+    assert_eq!(files.len(), 5);
+    assert!(files.contains(&"stray.png".to_owned()));
+}
+
+type Snapshot = Option<Vec<(String, u64)>>;
+
+fn snapshot(directory: &std::path::Path) -> Snapshot {
+    let listing = std::fs::read_dir(directory).ok()?;
+    let mut files: Vec<(String, u64)> = listing
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.metadata().unwrap().len(),
+            )
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// A guard that remembers what the folder held after each step it ran.
+struct Spy {
+    directory: std::path::PathBuf,
+    last: std::sync::Mutex<Snapshot>,
+    steps: AtomicUsize,
+}
+
+impl Guard for Spy {
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let outcome = action();
+        *self.last.lock().unwrap() = snapshot(&self.directory);
+        self.steps.fetch_add(1, Ordering::SeqCst);
+        Some(outcome)
+    }
+}
+
+/// A network that checks, at every request, that the folder is as the last guarded step left it.
+struct Watched<'a> {
+    inner: &'a FakeNetwork,
+    spy: &'a Spy,
+}
+
+impl Network for Watched<'_> {
+    type Body = crate::private_sources::test_support::FakeBody;
+
+    async fn get(&self, url: &str) -> Result<Response<Self::Body>, NetworkError> {
+        assert_eq!(
+            snapshot(&self.spy.directory),
+            *self.spy.last.lock().unwrap(),
+            "the folder changed outside a guarded step"
+        );
+        self.inner.get(url).await
+    }
+}
+
+#[tokio::test]
+async fn every_change_to_the_folder_happens_inside_a_guarded_step() {
+    let f = fixture();
+    serve_samples(&f.network);
+    let directory = f.cache.images_dir("private-1").unwrap();
+    // A stray file gives the clean-up something to do.
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("stray.png"), b"x").unwrap();
+    let spy = Spy {
+        last: std::sync::Mutex::new(snapshot(&directory)),
+        directory: directory.clone(),
+        steps: AtomicUsize::new(0),
+    };
+    let watched = Watched {
+        inner: &f.network,
+        spy: &spy,
+    };
+    let results = super::sync(&watched, &f.cache, "private-1", &doc_1_jobs(), &spy).await;
+    assert_eq!(outcomes(&results), [Outcome::Stored; 3]);
+    // Nothing happened after the last step, which was the clean-up.
+    assert_eq!(snapshot(&directory), *spy.last.lock().unwrap());
+    assert!(!directory.join("stray.png").exists());
+    // The folder, one window of three pictures and the clean-up: three steps.
+    assert_eq!(spy.steps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn pictures_past_the_cap_are_not_fetched_and_are_reported_as_too_many() {
+    let f = fixture();
+    let jobs: Vec<Job> = (0..131)
+        .map(|n| {
+            let url = format!("https://images.example.com/{n}.png");
+            f.network.serve(&url, Reply::Ok(PNG.to_vec()));
+            job(&format!("app-{n}"), Kind::Icon, &url)
+        })
+        .collect();
+    let results = sync(&f.network, &f.cache, "private-1", &jobs).await;
+    let seen = outcomes(&results);
+    assert_eq!(seen[..MAX_JOBS], [Outcome::Stored; MAX_JOBS]);
+    assert_eq!(seen[MAX_JOBS..], [Outcome::TooMany; 3]);
+    assert_eq!(f.network.requests().len(), MAX_JOBS);
+    // A picture the source no longer asks for is removed with the next pass.
+    let fewer = &jobs[..100];
+    f.network.clear_requests();
+    let again = sync(&f.network, &f.cache, "private-1", fewer).await;
+    assert_eq!(outcomes(&again), [Outcome::AlreadyCached; 100]);
+    assert!(f.network.requests().is_empty());
+    assert_eq!(files_in(&f.cache).len(), 100);
+    assert_eq!(MAX_JOBS, 128);
+}
+
+/// A guard that refuses exactly one step, the `refused`-th (counting from 1), and runs the others:
+/// a source that was gone for a moment and looks as it was planned again by the end.
+struct Refusing {
+    calls: std::sync::Mutex<usize>,
+    refused: usize,
+}
+
+impl Guard for Refusing {
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        (call != self.refused).then(action)
+    }
+}
+
+#[tokio::test]
+async fn a_sync_that_found_itself_stale_does_not_prune_even_if_the_source_looks_current_again() {
+    let f = fixture();
+    let jobs: Vec<Job> = (0..10)
+        .map(|n| {
+            let url = format!("https://images.example.com/{n}.png");
+            f.network.serve(&url, Reply::Ok(PNG.to_vec()));
+            job(&format!("app-{n}"), Kind::Icon, &url)
+        })
+        .collect();
+    let directory = f.cache.images_dir("private-1").unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    // Newer work may have stored this; a sync that lost track of its source must not delete it.
+    std::fs::write(directory.join("stray.png"), b"x").unwrap();
+    // Steps: the folder (1), the first window (2), the second window (3, refused), then whatever
+    // would follow. The clean-up would be allowed, but this sync must not even try it.
+    let guard = Refusing {
+        calls: std::sync::Mutex::new(0),
+        refused: 3,
+    };
+    let results = super::sync(&f.network, &f.cache, "private-1", &jobs, &guard).await;
+    let seen = outcomes(&results);
+    assert_eq!(seen[..4], [Outcome::Stored; 4]);
+    assert_eq!(seen[4..], [Outcome::Superseded; 6]);
+    assert_eq!(*guard.calls.lock().unwrap(), 3);
+    assert!(files_in(&f.cache).contains(&"stray.png".to_owned()));
 }

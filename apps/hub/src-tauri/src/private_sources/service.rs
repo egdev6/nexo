@@ -94,8 +94,10 @@ enum Target {
         key: PinnedKey,
     },
     Repin {
-        id: String,
-        previous: PinnedKey,
+        /// The source as it was when the review began. The copy was fetched from its place with
+        /// the new key, so it may only replace the copy of this very source: not of another that
+        /// took its id meanwhile.
+        source: PrivateSource,
         key: PinnedKey,
     },
 }
@@ -125,6 +127,9 @@ struct Memory {
     status: HashMap<String, Status>,
     preview: Option<Pending>,
     picks: Vec<Pick>,
+    /// The newest picture work scheduled for each source: older work for it is out of date.
+    images: HashMap<String, u64>,
+    next_images: u64,
 }
 
 /// What lives in memory between calls: the latest result of each source's check, the one preview
@@ -156,7 +161,24 @@ impl Runtime {
     }
 
     fn forget(&self, id: &str) {
-        self.memory().status.remove(id);
+        let mut memory = self.memory();
+        memory.status.remove(id);
+        memory.images.remove(id);
+    }
+
+    /// Schedule picture work for a source: any older work for it is out of date from now on.
+    /// Called under the commit lock, in the same step that replaces the copy the work is planned
+    /// from.
+    fn schedule_images(&self, id: &str) -> u64 {
+        let mut memory = self.memory();
+        memory.next_images += 1;
+        let generation = memory.next_images;
+        memory.images.insert(id.to_owned(), generation);
+        generation
+    }
+
+    fn is_newest_images(&self, id: &str, generation: u64) -> bool {
+        self.memory().images.get(id) == Some(&generation)
     }
 
     fn put_preview(&self, pending: Pending) {
@@ -312,11 +334,16 @@ pub(crate) enum CheckOutcome {
     Failed { state: SourceState },
 }
 
-/// The pictures to fetch after a copy was accepted.
+/// The pictures to fetch after a copy was accepted, for the source as it was stored then.
+///
+/// It runs in the background and may outlive that source, so it carries what it was planned for
+/// and which scheduling it is; see [`sync_images`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageWork {
-    pub source_id: String,
+    pub source: PrivateSource,
     pub jobs: Vec<Job>,
+    /// Newer work for the same source replaces this one.
+    generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -440,10 +467,14 @@ fn preview_apps(document: &PrivateCatalogV5, platform: &str) -> Vec<PreviewApp> 
         .collect()
 }
 
-fn image_work(source_id: &str, verified: &Verified, platform: &str) -> ImageWork {
+fn image_work<N, F>(env: &Env<'_, N, F>, source: &PrivateSource, verified: &Verified) -> ImageWork {
     ImageWork {
-        source_id: source_id.to_owned(),
-        jobs: images::plan(&project_private_catalog_v5(&verified.document, platform)),
+        source: source.clone(),
+        jobs: images::plan(&project_private_catalog_v5(
+            &verified.document,
+            env.platform,
+        )),
+        generation: env.runtime.schedule_images(&source.id),
     }
 }
 
@@ -670,11 +701,7 @@ async fn check_repin<N: Network, F: SourceFiles>(
     env.runtime.put_preview(Pending {
         token,
         created: env.clock.instant,
-        target: Target::Repin {
-            id: source.id,
-            previous: source.key,
-            key,
-        },
+        target: Target::Repin { source, key },
         verified,
     });
     Ok(CheckOutcome::Preview(preview))
@@ -707,15 +734,18 @@ pub(crate) fn confirm<N, F>(
                 add_source(env, store, &pending.verified, location, key, label, &now)
             })?
         }
-        Target::Repin { id, previous, key } => env.config_lock.with_store(env.store, |store| {
-            replace_key(env, store, &pending.verified, &id, &previous, key, &now)
+        Target::Repin {
+            source: reviewed,
+            key,
+        } => env.config_lock.with_store(env.store, |store| {
+            replace_key(env, store, &pending.verified, &reviewed, key, &now)
         })?,
     };
     env.runtime.drop_preview(token);
     env.runtime
         .set_status(&source.id, SourceState::Verified, env.clock.unix);
     Ok(Refreshed {
-        images: Some(image_work(&source.id, &pending.verified, env.platform)),
+        images: Some(image_work(env, &source, &pending.verified)),
         row: row(env, &source),
     })
 }
@@ -772,19 +802,20 @@ fn replace_key<N, F>(
     env: &Env<'_, N, F>,
     store: &Store,
     verified: &Verified,
-    id: &str,
-    previous: &PinnedKey,
+    reviewed: &PrivateSource,
     key: PinnedKey,
     now: &str,
 ) -> Result<PrivateSource, String> {
+    let id = reviewed.id.as_str();
     let source = entry::sources(&store.private_sources_raw()?)
         .into_iter()
         .find(|source| source.id == id)
         .ok_or_else(|| NOT_FOUND.to_owned())?;
-    // The key reviewed is the key that was pinned when the review began, and the copy still
-    // passes the freshness rule: otherwise the user decided on something that no longer holds.
+    // What was reviewed is what is stored: the same source (id, key and place), not another that
+    // took its id meanwhile, and the copy still passes the freshness rule. Otherwise the user
+    // decided on something that no longer holds.
     let current = env.cache.read(id, &source.key);
-    if source.key != *previous
+    if !source.same_origin(reviewed)
         || verify::check_fresh(
             verified,
             current.as_ref().map(|copy| copy.verified.generated_at),
@@ -802,7 +833,7 @@ fn replace_key<N, F>(
             .find(|entry| {
                 entry.get("id").and_then(Value::as_str) == Some(id)
                     && PrivateSource::from_value(entry)
-                        .is_some_and(|stored| stored.key == *previous)
+                        .is_some_and(|stored| stored.same_origin(reviewed))
             })
             .and_then(Value::as_object_mut)
             .ok_or_else(|| NOT_FOUND.to_owned())?;
@@ -840,10 +871,12 @@ fn commit_refresh<N, F>(
     judged: Result<Verified, Attempt>,
 ) -> Result<Refreshed, String> {
     let _commit = env.runtime.commit();
-    // The source may have been removed, or its key replaced, while the files were in flight.
+    // The source may have been removed, had its key replaced or been replaced by another that took
+    // its id while the files were in flight: only the source that was checked, in the place it
+    // was fetched from, may receive what was fetched for it.
     let current = entry::sources(&env.store.private_sources_raw()?)
         .into_iter()
-        .find(|stored| stored.id == source.id && stored.key == source.key)
+        .find(|stored| stored.same_origin(source))
         .ok_or_else(|| NOT_FOUND.to_owned())?;
     let copy = env.cache.read(&current.id, &current.key);
     let has_copy = copy.is_some();
@@ -872,7 +905,7 @@ fn commit_refresh<N, F>(
     Ok(Refreshed {
         images: accepted
             .as_ref()
-            .map(|verified| image_work(&current.id, verified, env.platform)),
+            .map(|verified| image_work(env, &current, verified)),
         row: row(env, &current),
     })
 }
@@ -898,6 +931,57 @@ pub(crate) async fn refresh_all<N: Network, F: SourceFiles>(
 }
 
 // ---- pictures ----------------------------------------------------------------------------------
+
+/// What lets the picture sync act only while its work is the newest for a source that is still
+/// stored as it was planned: it takes the commit lock for each guarded step, so a confirm, a
+/// refresh that replaces the copy and a removal wait for the step and then see its result, and
+/// checks both the stored entry and the scheduling.
+struct Current<'a> {
+    runtime: &'a Runtime,
+    store: &'a Store,
+    work: &'a ImageWork,
+}
+
+impl images::Guard for Current<'_> {
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        let _commit = self.runtime.commit();
+        // A configuration that cannot be read says nothing about the source: treat it as changed.
+        let stored = entry::sources(&self.store.private_sources_raw().ok()?);
+        let current = self
+            .runtime
+            .is_newest_images(&self.work.source.id, self.work.generation)
+            && stored
+                .iter()
+                .any(|source| source.same_origin(&self.work.source));
+        current.then(action)
+    }
+}
+
+/// Bring the pictures of a source in line with `work`, in the background of a confirm or a
+/// refresh. Nothing is written, made or deleted unless the source is still stored as the work was
+/// planned for it (same id, key and place) and no newer work for it was scheduled: a removed
+/// source gets no folder back, a source added under its id never receives the pictures of the one
+/// before, and an older sync never prunes what a newer one stored.
+pub(crate) async fn sync_images<N: Network>(
+    network: &N,
+    cache: &Cache,
+    runtime: &Runtime,
+    store: &Store,
+    work: &ImageWork,
+) -> Vec<(Job, images::Outcome)> {
+    images::sync(
+        network,
+        cache,
+        &work.source.id,
+        &work.jobs,
+        &Current {
+            runtime,
+            store,
+            work,
+        },
+    )
+    .await
+}
 
 /// One picture of an app as a data URL, or `None`.
 ///

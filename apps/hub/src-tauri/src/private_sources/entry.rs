@@ -44,8 +44,9 @@ impl Location {
     }
 
     /// The syntax of an absolute fixed-drive path, as for local icons: a drive letter, no UNC
-    /// path, no `.` or `..`, no component that ends in a dot or a space and no reserved
-    /// character. Links and the drive type are checked against the disk at every read.
+    /// path, no `.` or `..`, no component that ends in a dot or a space, no reserved character
+    /// and no reserved device name. Links and the drive type are checked against the disk at
+    /// every read.
     pub(crate) fn file(input: &str) -> Result<Self, LocationError> {
         let path = input.replace('/', "\\");
         let bytes = path.as_bytes();
@@ -65,6 +66,7 @@ impl Location {
                 || part
                     .chars()
                     .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+                || is_device_name(part)
         }) {
             return Err(LocationError);
         }
@@ -111,6 +113,28 @@ impl Location {
             _ => None,
         }
     }
+}
+
+/// Whether a path component is a name Windows reserves for a device: `CON`, `PRN`, `AUX`, `NUL`,
+/// `COM0` to `COM9`, `LPT0` to `LPT9` (also with the superscript digits 1 to 3), `CONIN$` and
+/// `CONOUT$`. Windows reads one as the device whatever follows its first dot, and whatever spaces
+/// come before that dot, so `con.json` and `NUL.tar.gz` are devices, not files: opening one would
+/// read the console or hang. Only the component's own name counts: `console.json` is a file.
+fn is_device_name(component: &str) -> bool {
+    let name = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    const PLAIN: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if PLAIN.iter().any(|device| name.eq_ignore_ascii_case(device)) {
+        return true;
+    }
+    let mut characters = name.chars();
+    let prefix: String = characters.by_ref().take(3).collect();
+    let rest: Vec<char> = characters.collect();
+    (prefix.eq_ignore_ascii_case("com") || prefix.eq_ignore_ascii_case("lpt"))
+        && matches!(rest.as_slice(), [digit] if matches!(digit, '0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
 /// Characters that are not control characters but change how text reads or hide it.
@@ -168,6 +192,14 @@ pub(crate) struct PrivateSource {
 }
 
 impl PrivateSource {
+    /// Whether `other` is the same source for everything a cached copy depends on: the id that
+    /// names its directory, the key that verifies it and the place it comes from. Work that began
+    /// for one source may only write to another that is the same in these three. The label and
+    /// the date added say nothing about what a copy means, so they are not compared.
+    pub(crate) fn same_origin(&self, other: &Self) -> bool {
+        self.id == other.id && self.key == other.key && self.location.same(&other.location)
+    }
+
     /// Validate one stored entry. The stored `keyId` is never read: it is derived from the key.
     pub(crate) fn from_value(value: &Value) -> Option<Self> {
         let entry = value.as_object()?;

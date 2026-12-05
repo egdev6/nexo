@@ -438,3 +438,247 @@ fn the_next_id_is_the_lowest_unused_positive_integer_among_every_stored_id() {
         "private-3"
     );
 }
+
+// ---- probe E: the policy of locations and ids ----------------------------------------------------
+
+#[test]
+fn locations_policy() {
+    // A web address is HTTPS and nothing else: no credentials, query, fragment or odd escapes.
+    for bad in [
+        "http://example.com/c.json",
+        "https://user:pass@example.com/c.json",
+        "https://user@example.com/c.json",
+        "https://:pass@example.com/c.json",
+        "https://example.com/c.json?x=1",
+        "https://example.com/c.json?",
+        "https://example.com/c.json#f",
+        "https://example.com/c.json#",
+        "file:///C:/c.json",
+        "ftp://example.com/c.json",
+        "",
+        "   ",
+        "https://",
+        "https://example.com/%zz",
+        "https://example.com/%",
+        "https://example.com/c%2",
+        "https://example.com/c\u{0}.json",
+        "https://example.com/c\n.json",
+        "https://exa mple.com/c.json",
+    ] {
+        assert_eq!(Location::url(bad), Err(LocationError), "{bad:?}");
+    }
+    assert_eq!(
+        Location::url("https://A.Example").unwrap(),
+        Location::Url("https://a.example/".into())
+    );
+    // The text is judged before it is normalized, with the catalog's rule: the scheme is written
+    // in lower case, as in every URL of the format. Only the host is folded afterwards.
+    assert_eq!(
+        Location::url("HTTPS://a.example/c.json"),
+        Err(LocationError)
+    );
+    assert_eq!(
+        Location::url("https://a.example/Catalog.JSON").unwrap(),
+        Location::Url("https://a.example/Catalog.JSON".into())
+    );
+
+    // A file is an absolute path on a drive letter, with plain components.
+    for bad in [
+        r"\\server\share\c.json",
+        r"\\?\C:\c.json",
+        r"\\.\C:\c.json",
+        r"\\?\UNC\server\share\c.json",
+        "//server/share/c.json",
+        "//?/C:/c.json",
+        "//./C:/c.json",
+        r"C:c.json",
+        r"C:",
+        r"C:\",
+        r"c.json",
+        r"\c.json",
+        r"C:\dir\..\c.json",
+        r"C:\dir\.\c.json",
+        r"C:\..\c.json",
+        r"C:\dir\\c.json",
+        r"C:\dir\c.json\",
+        r"C:\dir\c.json:stream",
+        r"C:\dir\c.json::$DATA",
+        r"C:\dir:ads\c.json",
+        r"C:\dir\c.json.",
+        r"C:\dir\c.json ",
+        r"C:\dir.\c.json",
+        r"C:\dir \c.json",
+        "C:\\dir\\c\u{0}.json",
+        "C:\\dir\\c.json\u{0}",
+        "C:\\dir\\c\n.json",
+        r"C:\dir\c<.json",
+        r"C:\dir\c>.json",
+        r"C:\dir\c|.json",
+        "C:\\dir\\c\".json",
+        r"C:\dir\c?.json",
+        r"C:\dir\c*.json",
+        "",
+    ] {
+        assert_eq!(Location::file(bad), Err(LocationError), "{bad:?}");
+    }
+    assert_eq!(
+        Location::file("c:/dir/c.json").unwrap(),
+        Location::File(r"c:\dir\c.json".into())
+    );
+
+    // Windows reads a reserved device name as the device, with any extension and in any
+    // component: `C:\dir\con` is the console, not a file.
+    for bad in [
+        r"C:\dir\con",
+        r"C:\dir\CON",
+        r"C:\dir\CON.json",
+        r"C:\dir\con.tar.gz",
+        r"C:\dir\prn",
+        r"C:\dir\aux.json",
+        r"C:\dir\nul",
+        r"C:\dir\NUL.tar.gz",
+        r"C:\dir\com1",
+        r"C:\dir\Com9.json",
+        r"C:\dir\com0",
+        "C:\\dir\\COM\u{b9}",
+        "C:\\dir\\com\u{b2}.json",
+        r"C:\dir\lpt1",
+        r"C:\dir\LPT9.txt",
+        r"C:\dir\CONIN$",
+        r"C:\dir\conout$.json",
+        r"C:\dir\con .json",
+        r"C:\con",
+        r"C:\dir\aux\c.json",
+        r"C:\nul\dir\c.json",
+    ] {
+        assert_eq!(Location::file(bad), Err(LocationError), "{bad:?}");
+    }
+    // Names that merely start with, contain or end like a device name are ordinary names.
+    for good in [
+        r"C:\dir\console.json",
+        r"C:\dir\com10.json",
+        r"C:\dir\com.json",
+        r"C:\dir\com.1",
+        r"C:\dir\lpt.json",
+        r"C:\dir\nullable.json",
+        r"C:\dir\auxiliary\c.json",
+        r"C:\dir\con-fig.json",
+        r"C:\dir\my.con.json",
+        r"C:\dir\a.con",
+        r"C:\dir\.con",
+        r"C:\dir\prnt.json",
+        r"C:\dir\coni.json",
+        r"C:\dir\conin.json",
+        r"C:\dir\conout.json",
+        r"C:\con2\c.json",
+        r"C:\dir\com1x.json",
+    ] {
+        assert!(Location::file(good).is_ok(), "{good:?}");
+    }
+
+    // The catalog's signature sits next to it, so it follows the same rules.
+    assert!(
+        Location::file(r"C:\dir\c.json")
+            .unwrap()
+            .signature()
+            .value()
+            .ends_with(r"c.json.sig")
+    );
+
+    // Source ids are the ones Nexo generates and nothing else: they name a directory.
+    for bad in [
+        "private-0",
+        "private-01",
+        "private--1",
+        "private-",
+        "private-1234567890",
+        "private-4294967296",
+        "private-1.5",
+        "private-1/",
+        "private-1\\",
+        "private-1\u{0}",
+        "private-\u{661}",
+        "../private-1",
+        "private-1/..",
+        "Private-1",
+        "PRIVATE-1",
+        " private-1",
+        "private-1 ",
+        "private_1",
+        "official",
+        "",
+    ] {
+        assert!(!valid_source_id(bad), "{bad:?}");
+    }
+    for good in ["private-1", "private-12", "private-999999999"] {
+        assert!(valid_source_id(good), "{good:?}");
+    }
+}
+
+#[test]
+fn two_entries_are_the_same_source_when_id_key_and_place_agree() {
+    let base =
+        PrivateSource::from_value(&entry("private-1", "https://example.com/a.json")).unwrap();
+    // The label and the date added say nothing about what a cached copy means.
+    let renamed = PrivateSource {
+        label: "Renamed".into(),
+        added_at: "2027-01-01T00:00:00Z".into(),
+        ..base.clone()
+    };
+    assert!(base.same_origin(&renamed));
+    // The same place written another way is the same place.
+    let spelled = PrivateSource {
+        location: Location::url("https://EXAMPLE.com:443/a.json").unwrap(),
+        ..base.clone()
+    };
+    assert!(base.same_origin(&spelled));
+    // Another id, another place or another key is another source, in both directions.
+    let other_id = PrivateSource {
+        id: "private-2".into(),
+        ..base.clone()
+    };
+    let other_place = PrivateSource {
+        location: Location::url("https://example.com/b.json").unwrap(),
+        ..base.clone()
+    };
+    let other_host = PrivateSource {
+        location: Location::url("https://example.org/a.json").unwrap(),
+        ..base.clone()
+    };
+    let other_case = PrivateSource {
+        location: Location::url("https://example.com/A.json").unwrap(),
+        ..base.clone()
+    };
+    let other_key = PrivateSource {
+        key: PinnedKey::parse(KEY_B).unwrap(),
+        ..base.clone()
+    };
+    for other in [
+        &other_id,
+        &other_place,
+        &other_host,
+        &other_case,
+        &other_key,
+    ] {
+        assert!(!base.same_origin(other));
+        assert!(!other.same_origin(&base));
+    }
+    // A file compares the way Windows does, and a file is never a web address.
+    let file = PrivateSource {
+        location: Location::file(r"C:\Catalogs\a.json").unwrap(),
+        ..base.clone()
+    };
+    let file_again = PrivateSource {
+        location: Location::file("c:/catalogs/A.JSON").unwrap(),
+        ..base.clone()
+    };
+    let other_file = PrivateSource {
+        location: Location::file(r"C:\Catalogs\b.json").unwrap(),
+        ..base.clone()
+    };
+    assert!(file.same_origin(&file_again));
+    assert!(!file.same_origin(&other_file));
+    assert!(!file.same_origin(&base));
+    assert!(!base.same_origin(&file));
+    assert!(base.same_origin(&base));
+}

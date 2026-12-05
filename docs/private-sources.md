@@ -406,12 +406,28 @@ removal, and when pictures finish, native code emits `private-sources-changed` t
   so the webview can show the specific cause (both key ids for *Key changed*, the first catalog error), and a failed or
   cancelled check stores nothing and changes no source's state.
 - **Pictures are fetched for the apps the copy serves on this platform,** not for every app of the document, since an
-  app with no entry for this OS is not shown. They are synced in the background after a confirm and after a refresh
-  that replaced the copy, so a source that failed any check triggers no request. File names in `images/` are derived
-  from hashes, never from the app id or the URL: ids such as `con` are reserved device names on Windows.
+  app with no entry for this OS is not shown, and for at most 128 pictures per source: each app's icon, then its art,
+  so the first 64 apps get both. A signed catalog can list as many apps as fit in 2 MiB and each picture is a request
+  from this PC to a host the catalog names; an app past the cap shows its initial, as one whose picture failed does. A
+  source that already holds 16 MiB asks for nothing more, now or on any later pass. They are synced in the background
+  after a confirm and after a refresh that replaced the copy, so a source that failed any check triggers no request.
+  File names in `images/` are derived from hashes, never from the app id or the URL: ids such as `con` are reserved
+  device names on Windows.
+- **Work only ever applies to the source it was started for.** A refresh, a key review and a picture sync all wait for
+  the network, and meanwhile the source can be removed, or removed and another added under the same id (the lowest
+  unused number is reused). What they fetched is committed only if the stored entry is still the same source: same id,
+  same key and same place (`PrivateSource::same_origin`; the label and the date added do not count). Otherwise a
+  refresh fails with `notFound` and a key review confirm with `changed`, and nothing is written. A picture sync goes
+  through a guard that is taken with the commit lock for every step that changes the source's folder (making it,
+  storing a window of pictures, cleaning up) and that also requires that no newer picture work was scheduled for the
+  source. So a removed source gets no folder back, a source added under the same id never receives the pictures of the
+  one before, and an older sync never deletes what a newer one stored; a sync that found itself stale stops and does
+  not clean up.
 - **File sources need the Windows file system and dialog;** the policy (fixed disk, no links, no UNC) is implemented
   over the same file-system trait as local apps and tested with fakes, and every other platform refuses file sources.
-  The commands are registered in the Windows handler list only, like the local-app commands.
+  A path is also refused when any component is a name Windows reserves for a device (`con`, `nul`, `com1`, `lpt1`, with
+  or without an extension such as `con.json`), because opening it would read the device and not a file. The commands
+  are registered in the Windows handler list only, like the local-app commands.
 - **`private_app_image` serves the pictures of the first source, in the order added, whose verified copy serves the app
   on this platform.** A later source with the same id is ignored whole (§6), so there is no fallback to its pictures
   when the first has none. How the official catalog ranks against private sources is left to the effective catalog.

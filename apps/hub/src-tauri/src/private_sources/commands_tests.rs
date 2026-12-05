@@ -164,6 +164,27 @@ fn the_content_security_policy_is_unchanged() {
 }
 
 #[test]
+fn the_background_task_cannot_reach_the_picture_sync_without_its_guard() {
+    // `images::sync` needs a guard. The only caller outside tests is `service::sync_images`, which
+    // supplies the one that checks the source is still stored as planned and that the work is the
+    // newest: the commands go through it and never call the sync themselves.
+    let commands = include_str!("commands.rs");
+    let commands = commands.split("#[cfg(test)]").next().unwrap();
+    assert!(!commands.contains("images::sync("));
+    assert!(commands.contains("service::sync_images("));
+    let service = include_str!("service.rs");
+    let service = service.split("#[cfg(test)]").next().unwrap();
+    assert_eq!(service.matches("images::sync(").count(), 1);
+    for other in ["cache.rs", "verify.rs", "fetch.rs", "entry.rs", "state.rs"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/private_sources")
+            .join(other);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(!text.contains("images::sync("), "{other}");
+    }
+}
+
+#[test]
 fn the_change_event_is_the_documented_one() {
     assert_eq!(CHANGED_EVENT, "private-sources-changed");
 }

@@ -8,10 +8,14 @@
 //!   picture, at most 4 at once; the URL names a DNS host, not an IP literal or `localhost`.
 //! - Type: from the first bytes, never from `Content-Type` or the URL: PNG, JPEG or WebP. SVG and
 //!   anything else is rejected because it can carry script and external references.
-//! - Size: icons 512 KiB and 512 by 512, art 1 MiB and 2048 by 2048, 16 MiB per source.
-//!   Dimensions come from the header and nothing is decoded.
+//! - Size: icons 512 KiB and 512 by 512, art 1 MiB and 2048 by 2048, 16 MiB and at most 128
+//!   pictures per source. A source that is full asks for nothing more. Dimensions come from the
+//!   header and nothing is decoded.
 //! - Cache: per source, removed with it; a picture is downloaded again only if its URL changed or
 //!   its file is missing. One bad picture never fails the source.
+//! - Staleness: a sync is background work that outlives the call that started it, so every change
+//!   to a source's folder goes through a [`Guard`] that checks the source is still the one the
+//!   work was planned for.
 use super::cache::Cache;
 use super::join::{Job as Task, join_all};
 use crate::image_formats::{self, Image};
@@ -30,6 +34,11 @@ pub(crate) const ICON_DIMENSION: u32 = 512;
 pub(crate) const ART_BYTES: u64 = 1024 * 1024;
 pub(crate) const ART_DIMENSION: u32 = 2048;
 pub(crate) const SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+/// Most pictures a source asks for. A signed catalog can list as many apps as fit in 2 MiB, and
+/// every picture is a request from this PC to a host the catalog names. A private source is its
+/// owner's own handful of apps, so 128 covers 64 apps with an icon and art, or 128 with one; an app
+/// past that shows its initial, as one whose picture failed does.
+pub(crate) const MAX_JOBS: usize = 128;
 pub(crate) const IMAGE_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const PARALLEL: usize = 4;
 const MAX_URL_BYTES: usize = 2048;
@@ -87,24 +96,44 @@ pub(crate) enum Outcome {
     Unavailable,
     /// What arrived is not a PNG, JPEG or WebP within the limits, or is too large.
     Invalid,
-    /// Keeping it would take the source past its total.
+    /// Keeping it would take the source past its total, or the source is already full.
     OverBudget,
+    /// The source asks for more than [`MAX_JOBS`] pictures: this one is past the last it fetches.
+    TooMany,
+    /// The source is no longer stored as this work was planned (it was removed, replaced under
+    /// the same id or its key changed), or newer work for it replaced this one. Nothing was
+    /// stored and nothing deleted for it.
+    Superseded,
     StorageFailed,
 }
 
+/// What a picture sync needs from its caller to stay correct while it waits for the network.
+///
+/// The source a sync was planned for can be removed, replaced under the same id or checked again
+/// before a picture arrives. Every change to the source's folder therefore happens inside
+/// [`Guard::while_current`], never between a check and its use.
+pub(crate) trait Guard {
+    /// Run `action` only if the work is still the newest for the source as it is stored, and keep
+    /// it so until `action` returns: nothing may remove, replace or add the source meanwhile.
+    /// `None` means it is not, and `action` did not run.
+    fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T>;
+}
+
 /// The pictures to fetch for the apps a catalog serves on this platform: each app's icon, then
-/// its art.
+/// its art, for at most [`MAX_JOBS`] pictures: the first apps win.
 pub(crate) fn plan(catalog: &PrivateCatalog) -> Vec<Job> {
     let mut jobs = Vec::new();
     for app in &catalog.apps {
         for (kind, url) in [(Kind::Icon, &app.icon_url), (Kind::Art, &app.art_url)] {
-            if let Some(url) = url {
-                jobs.push(Job {
-                    app_id: app.id.clone(),
-                    kind,
-                    url: url.clone(),
-                });
+            let Some(url) = url else { continue };
+            if jobs.len() == MAX_JOBS {
+                return jobs;
             }
+            jobs.push(Job {
+                app_id: app.id.clone(),
+                kind,
+                url: url.clone(),
+            });
         }
     }
     jobs
@@ -249,13 +278,21 @@ fn prune(directory: &Path, keep: &HashSet<String>) {
 
 /// Bring a source's pictures in line with `jobs`: keep what is valid, download the rest (four at
 /// a time, each within 8 seconds), keep the total within 16 MiB in plan order, and drop what no
-/// job refers to. One bad picture never stops the others. A source that was removed gets nothing
-/// back: no directory is created for it.
+/// job refers to. One bad picture never stops the others.
+///
+/// Downloads run without any lock, but nothing is written, made or deleted outside `guard`: the
+/// folder is made inside it, each window of results is stored inside it and the final clean-up
+/// runs inside it. Once the guard says the work is stale, the rest of the work is dropped and
+/// nothing more is touched, so a removed source gets no folder back and a source added under its
+/// id never receives the pictures of the one that was there before.
+///
+/// Nothing is requested once the source holds 16 MiB, nor for pictures past [`MAX_JOBS`].
 pub(crate) async fn sync<N: Network>(
     network: &N,
     cache: &Cache,
     source_id: &str,
     jobs: &[Job],
+    guard: &impl Guard,
 ) -> Vec<(Job, Outcome)> {
     let all = |outcome: Outcome| jobs.iter().map(|job| (job.clone(), outcome)).collect();
     let (Some(source), Some(directory)) =
@@ -263,14 +300,20 @@ pub(crate) async fn sync<N: Network>(
     else {
         return all(Outcome::StorageFailed);
     };
-    if !source.is_dir() || std::fs::create_dir_all(&directory).is_err() {
-        return all(Outcome::StorageFailed);
+    // The folder is made only while the source is stored as planned: a removal cannot slip in
+    // between the check and the creation and leave a folder behind.
+    match guard.while_current(|| source.is_dir() && std::fs::create_dir_all(&directory).is_ok()) {
+        None => return all(Outcome::Superseded),
+        Some(false) => return all(Outcome::StorageFailed),
+        Some(true) => {}
     }
     let mut results: Vec<Option<Outcome>> = vec![None; jobs.len()];
     let mut used = 0_u64;
     let mut missing = Vec::new();
     for (index, job) in jobs.iter().enumerate() {
-        if request_url(&job.url).is_none() {
+        if index >= MAX_JOBS {
+            results[index] = Some(Outcome::TooMany);
+        } else if request_url(&job.url).is_none() {
             results[index] = Some(Outcome::Refused);
         } else if let Some((bytes, _)) = read_valid(&directory, job) {
             used += bytes.len() as u64;
@@ -279,7 +322,18 @@ pub(crate) async fn sync<N: Network>(
             missing.push(index);
         }
     }
-    for window in missing.chunks(PARALLEL) {
+    let mut superseded = false;
+    let mut pending = missing.as_slice();
+    while !pending.is_empty() {
+        // A full source asks for nothing more, now or on any later pass.
+        if used >= SOURCE_BYTES {
+            for &index in pending {
+                results[index] = Some(Outcome::OverBudget);
+            }
+            break;
+        }
+        let (window, rest) = pending.split_at(PARALLEL.min(pending.len()));
+        pending = rest;
         let downloads: Vec<Result<(Vec<u8>, Image), Outcome>> = join_all(
             window
                 .iter()
@@ -287,33 +341,54 @@ pub(crate) async fn sync<N: Network>(
                 .collect(),
         )
         .await;
-        // Results are applied in plan order so the budget does not depend on who finished first.
-        for (&index, downloaded) in window.iter().zip(downloads) {
-            results[index] = Some(match downloaded {
-                Err(outcome) => outcome,
-                Ok((bytes, image)) => {
-                    let length = bytes.len() as u64;
-                    if used + length > SOURCE_BYTES {
-                        Outcome::OverBudget
-                    } else if store(&directory, &jobs[index], &bytes, image.format.extension())
-                        .is_ok()
-                    {
-                        used += length;
-                        Outcome::Stored
-                    } else {
-                        Outcome::StorageFailed
+        // The results are applied in plan order, so the budget does not depend on who finished
+        // first, and in one guarded step, so the source cannot change between a check and a store.
+        let applied = guard.while_current(|| {
+            let mut applied = Vec::with_capacity(window.len());
+            for (&index, downloaded) in window.iter().zip(downloads) {
+                let outcome = match downloaded {
+                    Err(outcome) => outcome,
+                    Ok((bytes, image)) => {
+                        let length = bytes.len() as u64;
+                        if used + length > SOURCE_BYTES {
+                            Outcome::OverBudget
+                        } else if store(&directory, &jobs[index], &bytes, image.format.extension())
+                            .is_ok()
+                        {
+                            used += length;
+                            Outcome::Stored
+                        } else {
+                            Outcome::StorageFailed
+                        }
                     }
-                }
-            });
+                };
+                applied.push((index, outcome));
+            }
+            applied
+        });
+        let Some(applied) = applied else {
+            superseded = true;
+            for &index in window.iter().chain(pending) {
+                results[index] = Some(Outcome::Superseded);
+            }
+            break;
+        };
+        for (index, outcome) in applied {
+            results[index] = Some(outcome);
         }
     }
-    let keep: HashSet<String> = jobs
-        .iter()
-        .zip(&results)
-        .filter(|(_, outcome)| matches!(outcome, Some(Outcome::AlreadyCached | Outcome::Stored)))
-        .map(|(job, _)| stem(job))
-        .collect();
-    prune(&directory, &keep);
+    // A stale sync does not prune: what it did not keep may be what newer work just stored.
+    if !superseded {
+        let keep: HashSet<String> = jobs
+            .iter()
+            .zip(&results)
+            .filter(|(_, outcome)| {
+                matches!(outcome, Some(Outcome::AlreadyCached | Outcome::Stored))
+            })
+            .map(|(job, _)| stem(job))
+            .collect();
+        guard.while_current(|| prune(&directory, &keep));
+    }
     jobs.iter()
         .cloned()
         .zip(results)

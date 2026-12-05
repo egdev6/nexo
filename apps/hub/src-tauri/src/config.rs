@@ -168,6 +168,7 @@ pub struct Snapshot {
     pub state: FileState,
 }
 
+#[derive(Clone)]
 pub struct Store {
     path: PathBuf,
 }
