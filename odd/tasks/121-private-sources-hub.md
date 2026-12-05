@@ -15,11 +15,13 @@
 
 ## Tasks
 
-- T0 (S2, S4, S8) Artboard design/nexo-sources/ (Settings › Fuentes: list, add + preview, states) — design worker — status: in progress
-- T1 (S1, S4, S6, S7) PR 1: nexo-catalog private parser/projection/schema/fixtures; native bounded fetch, key-id check + verify_reader, freshness, per-source cache, state machine, images, Store methods + commands over privateSources — worker — status: in progress
+- T0 (S2, S4, S8) Artboard design/nexo-sources/ (Settings › Fuentes: list, add + preview, states) — design worker mx9lmopw-v-bo4l — status: done, awaiting maintainer approval (canvas nexo-sources)
+- T1 (S1, S4, S6, S7) PR 1: nexo-catalog private parser/projection/schema/fixtures; native bounded fetch, key-id check + verify_reader, freshness, per-source cache, state machine, images, Store methods + commands over privateSources — worker mx9lmopz-w-1z72 — commits af31df7, 53e1207, e795751 — status: done (automated); Windows check + independent verify running
 - T2 (S2, S3, S5, S7) PR 2: effective catalog merge + precedence, open/detection for private apps, webview source 'private', banners/icons, news, widget, Sources tab — status: pending (after T0 approval and T1)
 - T3 (S1-S7) Docs, manual check with a sample signed source, close — parent — status: pending
 
 ## Log
 
 - L1 (user): "mergeada" (#124, #120 closed); plan approval "Sí, publícalo y arranca (recomendado)" and S8. Plan published as #121 revision comment; #121 assigned to egdev6, status:in-progress; index row "en curso"; no overlapping PRs. Branch feat/private-sources-core from origin/main 0410a61.
+- L2 (design): design/nexo-sources/01-ajustes-fuentes.html (Ajustes › Fuentes: lista, añadir con vista previa, estados, revisar clave, quitar), 14 scenarios, 91/91 flow checks, AA contrast, six tabs fit in 600 px in Chromium (25 px spare ES; DS Tabs scroll if not). Open design questions: Revisar as dialog vs expanding row; indeterminate "Comprobando"; empty label suggestion; key id format; "2 apps" vs "1 de 2"; raw vs translated technical error.
+- L3 (PR 1 core): nexo-catalog private profile (parse_private_catalog_v5, private schema, 100-case parity fixture, official_acceptance over 2,701 docs × 4 entry points proving unchanged official acceptance); image_formats shared (PNG differential 7,412 inputs/4,812 data URLs 0 diffs) + JPEG/WebP header validation; native private_sources/* (fetch read_bounded, key id before verify_reader, freshness, per-source cache re-verified on read, 8-state machine incl. neverLoaded, images, privateSources Store methods, main-window commands private_source_pick_file/_check/_confirm/_list/_refresh/_remove + private_app_image, event private-sources-changed). No new dependency. hub lib 561 tests (412 before), catalog 45 (34 before). Spec corrections recorded in docs §10 (normalized locations, key paste formats, .sig whitespace, neverLoaded, cache skips future guard, check failures as results, images only for served platform, recover drops privateSources). Windows-only code not compiled by the worker. Size: ~13k authored lines (about two thirds tests/fixtures) → delivery shape to decide.
