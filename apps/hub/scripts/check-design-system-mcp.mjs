@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const hub = fileURLToPath(new URL('../', import.meta.url));
 const cli = fileURLToPath(new URL('../node_modules/@egdev/cli/bin/egdev-ds.mjs', import.meta.url));
-const expectedTools = ['get_component', 'get_design_system_md', 'get_material_recipe', 'get_tokens', 'list_components'];
+const expectedTools = ['draft_consumer_request', 'find_capability', 'get_component', 'get_design_system_md', 'get_material_recipe', 'get_tokens', 'list_components'];
 
 export function getDesignSystemCommit() {
   try {
