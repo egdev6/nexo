@@ -5,9 +5,14 @@
 //! [`parse_catalog_v5`] and [`project_catalog_v5`]. v4 stays frozen at the Nexo 0.3.0
 //! contract and rejects `actions`. [`parse_catalog_document`] reads either wire version.
 //! [`parse_catalog`] retains the flat v1–v3 formats.
+//!
+//! A catalog a user adds on purpose and signs with their own key is a separate contract, the
+//! private profile of v5: [`parse_private_catalog_v5`] and [`project_private_catalog_v5`]. It runs
+//! through the same validation helpers as the official parsers, but the official parsers never
+//! accept it and it never accepts an official document (`private-catalog.schema.json`).
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, Utc};
 use semver::Version;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -210,6 +215,164 @@ pub struct PlatformEntry {
     pub detection: Option<WindowsDetection>,
 }
 
+/// The private profile of the v5 wire document: v5 plus a required top-level `generatedAt`,
+/// with the install fields optional (see [`PrivatePlatformEntry`]).
+///
+/// It is published together with a signature and judged by [`parse_private_catalog_v5`] only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrivateCatalogV5 {
+    pub schema_version: u64,
+    /// UTC with whole seconds, `YYYY-MM-DDTHH:MM:SSZ`; see [`parse_generated_at`].
+    pub generated_at: String,
+    pub apps: Vec<PrivateAppV5>,
+}
+
+impl PrivateCatalogV5 {
+    /// `generatedAt` as seconds since the Unix epoch. Always `Ok` for a parsed document.
+    pub fn generated_at_unix(&self) -> Result<i64, CatalogError> {
+        parse_generated_at(&self.generated_at)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrivateAppV5 {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub art_url: Option<String>,
+    pub integration_level: IntegrationLevel,
+    pub featured: bool,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub links: Option<DiscoveryLinks>,
+    pub news: Vec<NewsEntry>,
+    pub platforms: BTreeMap<String, PrivatePlatformEntry>,
+    #[serde(
+        default,
+        deserialize_with = "optional_actions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub actions: Option<Vec<CatalogAction>>,
+}
+
+/// A platform entry of a private catalog. Nothing consumes the install fields yet, so each is
+/// optional; when present they get the private rules ([`check_private_url`],
+/// [`check_updater_key`]), not the egdev6 release-asset rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrivatePlatformEntry {
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub installer_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub latest_json_url: Option<String>,
+    pub version: String,
+    pub released_at: String,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updater_public_key: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub detection: Option<WindowsDetection>,
+}
+
+/// A validated private catalog flattened for one platform. It is not the official
+/// [`Catalog`]: its install fields are optional, so the install path cannot take it by accident.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateCatalog {
+    pub schema_version: u64,
+    pub generated_at: String,
+    pub apps: Vec<PrivateApp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateApp {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub art_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_json_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updater_public_key: Option<String>,
+    pub integration_level: IntegrationLevel,
+    pub released_at: String,
+    pub featured: bool,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<DiscoveryLinks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection: Option<Detection>,
+    pub news: Vec<NewsEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<Vec<CatalogAction>>,
+}
+
+impl PrivateAppV5 {
+    fn project(&self, entry: &PrivatePlatformEntry) -> PrivateApp {
+        PrivateApp {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            tagline: self.tagline.clone(),
+            description: self.description.clone(),
+            tags: self.tags.clone(),
+            icon_url: self.icon_url.clone(),
+            art_url: self.art_url.clone(),
+            installer_url: entry.installer_url.clone(),
+            latest_json_url: entry.latest_json_url.clone(),
+            updater_public_key: entry.updater_public_key.clone(),
+            integration_level: self.integration_level,
+            released_at: entry.released_at.clone(),
+            featured: self.featured,
+            version: entry.version.clone(),
+            links: self.links.clone(),
+            detection: entry.detection.clone().map(|windows| Detection { windows }),
+            news: self.news.clone(),
+            actions: self.actions.clone(),
+        }
+    }
+}
+
 /// What the v4 and v5 wire formats share, so their validation and projection cannot drift.
 trait WireApp {
     fn id(&self) -> &str;
@@ -398,6 +561,8 @@ pub enum CatalogError {
     MissingArtwork,
     #[error("invalid Windows executable relative path")]
     BadExecutablePath,
+    #[error("generatedAt must be UTC with whole seconds, like 2026-12-01T09:30:00Z")]
+    BadGeneratedAt,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -483,7 +648,9 @@ pub fn check_release_asset_url(input: &str) -> Result<(), CatalogError> {
     Ok(())
 }
 
-fn check_updater_key(input: &str) -> Result<(), CatalogError> {
+/// Check the shape of a Tauri updater public key: the standard base64 of a minisign public key
+/// file whose key record is a 42-byte `Ed` key. It says nothing about who holds the key.
+pub fn check_updater_key(input: &str) -> Result<(), CatalogError> {
     let decoded = STANDARD
         .decode(input)
         .map_err(|_| CatalogError::BadPublicKey)?;
@@ -549,6 +716,59 @@ fn check_date(input: &str) -> Result<(), CatalogError> {
         return Err(CatalogError::BadDate);
     }
     Ok(())
+}
+
+/// Most bytes a private URL may have: a source location or an install field.
+const MAX_PRIVATE_URL_BYTES: usize = 2048;
+/// Most characters a private app id may have, so a local app can link to it.
+const MAX_PRIVATE_ID_CHARS: usize = 128;
+
+/// Check a URL a user or a private catalog supplies: the official URL rules (HTTPS, no
+/// credentials, controls or bad escapes) plus no query, no fragment and at most 2048 bytes.
+///
+/// Credentials and signed query strings belong in neither a stored location nor a catalog.
+pub fn check_private_url(input: &str) -> Result<(), CatalogError> {
+    if input.len() > MAX_PRIVATE_URL_BYTES {
+        return Err(CatalogError::BadUrl);
+    }
+    check_url(input)?;
+    let url = Url::parse(input).map_err(|_| CatalogError::BadUrl)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(CatalogError::BadUrl);
+    }
+    Ok(())
+}
+
+/// Read a private catalog's `generatedAt`: UTC with whole seconds, `YYYY-MM-DDTHH:MM:SSZ`.
+///
+/// This is a subset of what the official timestamps accept, with a fixed width so the text order
+/// is the time order. A leap second has no Unix time of its own and is refused.
+pub fn parse_generated_at(input: &str) -> Result<i64, CatalogError> {
+    let b = input.as_bytes();
+    let shape = b.len() == 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'Z'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|&i| b[i].is_ascii_digit());
+    if !shape || (b[17] - b'0') * 10 + (b[18] - b'0') > 59 {
+        return Err(CatalogError::BadGeneratedAt);
+    }
+    DateTime::parse_from_rfc3339(input)
+        .map(|moment| moment.timestamp())
+        .map_err(|_| CatalogError::BadGeneratedAt)
+}
+
+/// The `generatedAt` text for Unix seconds, or `None` outside the years 0000 to 9999.
+pub fn format_generated_at(unix: i64) -> Option<String> {
+    let moment = DateTime::<Utc>::from_timestamp(unix, 0)?;
+    (0..=9999)
+        .contains(&moment.year())
+        .then(|| moment.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 fn check_text(input: &str) -> Result<(), CatalogError> {
@@ -632,52 +852,93 @@ pub fn parse_catalog(input: &str) -> Result<Catalog, CatalogError> {
     Ok(catalog)
 }
 
-fn validate_app<'a>(
-    app: &'a CatalogApp,
-    schema_version: u64,
-    app_ids: Option<&mut HashSet<&'a String>>,
-) -> Result<(), CatalogError> {
-    if schema_version >= 3 {
-        check_release_asset_url(&app.installer_url)?;
-        check_release_asset_url(&app.latest_json_url)?;
-        if let Some(key) = &app.updater_public_key {
-            check_updater_key(key)?;
+/// The fields every profile validates through the same helpers, borrowed so the official flat
+/// model and the private projection cannot drift apart.
+struct AppFields<'a> {
+    id: &'a str,
+    name: &'a str,
+    tagline: &'a str,
+    description: &'a str,
+    tags: &'a [String],
+    icon_url: Option<&'a str>,
+    art_url: Option<&'a str>,
+    links: Option<&'a DiscoveryLinks>,
+    version: Option<&'a str>,
+    released_at: &'a str,
+    detection: Option<&'a WindowsDetection>,
+    news: &'a [NewsEntry],
+}
+
+impl<'a> AppFields<'a> {
+    fn official(app: &'a CatalogApp) -> Self {
+        Self {
+            id: &app.id,
+            name: &app.name,
+            tagline: &app.tagline,
+            description: &app.description,
+            tags: &app.tags,
+            icon_url: app.icon_url.as_deref(),
+            art_url: app.art_url.as_deref(),
+            links: app.links.as_ref(),
+            version: app.version.as_deref(),
+            released_at: &app.released_at,
+            detection: app.detection.as_ref().map(|detection| &detection.windows),
+            news: &app.news,
         }
     }
-    if let Some(detection) = &app.detection {
-        check_text(&detection.windows.display_name)?;
-        check_text(&detection.windows.publisher)?;
-        check_executable_path(&detection.windows.executable_relative_path)?;
+
+    fn private(app: &'a PrivateApp) -> Self {
+        Self {
+            id: &app.id,
+            name: &app.name,
+            tagline: &app.tagline,
+            description: &app.description,
+            tags: &app.tags,
+            icon_url: app.icon_url.as_deref(),
+            art_url: app.art_url.as_deref(),
+            links: app.links.as_ref(),
+            version: Some(&app.version),
+            released_at: &app.released_at,
+            detection: app.detection.as_ref().map(|detection| &detection.windows),
+            news: &app.news,
+        }
     }
-    if !valid_id(&app.id) {
+}
+
+/// Detection, identity, text and artwork rules, in the order the official validator ran them
+/// before it was split, so the first error a document reports does not change.
+fn check_app_head<'a>(
+    app: &AppFields<'a>,
+    app_ids: Option<&mut HashSet<&'a str>>,
+) -> Result<(), CatalogError> {
+    if let Some(detection) = app.detection {
+        check_text(&detection.display_name)?;
+        check_text(&detection.publisher)?;
+        check_executable_path(&detection.executable_relative_path)?;
+    }
+    if !valid_id(app.id) {
         return Err(CatalogError::BadId);
     }
     if let Some(ids) = app_ids
-        && !ids.insert(&app.id)
+        && !ids.insert(app.id)
     {
         return Err(CatalogError::DuplicateId);
     }
-    for text in [&app.name, &app.tagline, &app.description]
+    for text in [app.name, app.tagline, app.description]
         .into_iter()
-        .chain(app.tags.iter())
+        .chain(app.tags.iter().map(String::as_str))
     {
         check_text(text)?;
     }
     if app.icon_url.is_none() && app.art_url.is_none() {
         return Err(CatalogError::MissingArtwork);
     }
-    for url in [
-        app.icon_url.as_deref(),
-        app.art_url.as_deref(),
-        Some(&app.installer_url),
-        Some(&app.latest_json_url),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        check_url(url)?;
-    }
-    if let Some(links) = &app.links {
+    Ok(())
+}
+
+/// Links, version, release date and news: what follows the URL checks.
+fn check_app_tail(app: &AppFields<'_>) -> Result<(), CatalogError> {
+    if let Some(links) = app.links {
         for url in [links.github.as_deref(), links.youtube.as_deref()]
             .into_iter()
             .flatten()
@@ -685,12 +946,12 @@ fn validate_app<'a>(
             check_url(url)?;
         }
     }
-    if let Some(version) = &app.version {
+    if let Some(version) = app.version {
         Version::parse(version).map_err(|_| CatalogError::BadVersion)?;
     }
-    check_date(&app.released_at)?;
+    check_date(app.released_at)?;
     let mut news_ids = HashSet::new();
-    for item in &app.news {
+    for item in app.news {
         if !valid_id(&item.id) {
             return Err(CatalogError::BadId);
         }
@@ -702,6 +963,60 @@ fn validate_app<'a>(
         check_date(&item.published_at)?;
     }
     Ok(())
+}
+
+fn validate_app<'a>(
+    app: &'a CatalogApp,
+    schema_version: u64,
+    app_ids: Option<&mut HashSet<&'a str>>,
+) -> Result<(), CatalogError> {
+    if schema_version >= 3 {
+        check_release_asset_url(&app.installer_url)?;
+        check_release_asset_url(&app.latest_json_url)?;
+        if let Some(key) = &app.updater_public_key {
+            check_updater_key(key)?;
+        }
+    }
+    let fields = AppFields::official(app);
+    check_app_head(&fields, app_ids)?;
+    for url in [
+        app.icon_url.as_deref(),
+        app.art_url.as_deref(),
+        Some(&app.installer_url),
+        Some(&app.latest_json_url),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        check_url(url)?;
+    }
+    check_app_tail(&fields)
+}
+
+/// The private counterpart of [`validate_app`]: install fields are optional and checked by the
+/// private rules, and everything else runs through the same helpers.
+fn validate_private_app(app: &PrivateApp) -> Result<(), CatalogError> {
+    for url in [app.installer_url.as_deref(), app.latest_json_url.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        check_private_url(url)?;
+    }
+    if let Some(key) = &app.updater_public_key {
+        check_updater_key(key)?;
+    }
+    if app.id.chars().count() > MAX_PRIVATE_ID_CHARS {
+        return Err(CatalogError::BadId);
+    }
+    let fields = AppFields::private(app);
+    check_app_head(&fields, None)?;
+    for url in [app.icon_url.as_deref(), app.art_url.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        check_url(url)?;
+    }
+    check_app_tail(&fields)
 }
 
 fn validate_actions(actions: &[CatalogAction]) -> Result<(), CatalogError> {
@@ -760,16 +1075,43 @@ fn validate_wire_apps<A: WireApp>(apps: &[A], schema_version: u64) -> Result<(),
             validate_actions(actions)?;
         }
         for (key, entry) in app.platforms() {
-            let Some((os, arch)) = key.split_once('-') else {
-                return Err(CatalogError::Document);
-            };
-            if !matches!(os, "windows" | "darwin" | "linux")
-                || !matches!(arch, "x86_64" | "aarch64" | "i686" | "armv7")
-                || (os != "windows" && entry.detection.is_some())
-            {
-                return Err(CatalogError::Document);
-            }
+            check_platform(key, entry.detection.is_some())?;
             validate_app(&app.project(entry), schema_version, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// A platform key is `<os>-<arch>` from the known sets, and only Windows entries carry detection.
+fn check_platform(key: &str, has_detection: bool) -> Result<(), CatalogError> {
+    let Some((os, arch)) = key.split_once('-') else {
+        return Err(CatalogError::Document);
+    };
+    if !matches!(os, "windows" | "darwin" | "linux")
+        || !matches!(arch, "x86_64" | "aarch64" | "i686" | "armv7")
+        || (os != "windows" && has_detection)
+    {
+        return Err(CatalogError::Document);
+    }
+    Ok(())
+}
+
+/// Validate every platform entry (and the actions) of a decoded private document.
+fn validate_private_apps(apps: &[PrivateAppV5]) -> Result<(), CatalogError> {
+    let mut app_ids = HashSet::new();
+    for app in apps {
+        if app.platforms.is_empty() {
+            return Err(CatalogError::Document);
+        }
+        if !app_ids.insert(app.id.as_str()) {
+            return Err(CatalogError::DuplicateId);
+        }
+        if let Some(actions) = &app.actions {
+            validate_actions(actions)?;
+        }
+        for (key, entry) in &app.platforms {
+            check_platform(key, entry.detection.is_some())?;
+            validate_private_app(&app.project(entry))?;
         }
     }
     Ok(())
@@ -831,6 +1173,34 @@ pub fn project_catalog_v4(catalog: &CatalogV4, platform: &str) -> Catalog {
 /// Project a validated v5 document into the existing flat model for one platform.
 pub fn project_catalog_v5(catalog: &CatalogV5, platform: &str) -> Catalog {
     project_wire(5, &catalog.apps, platform)
+}
+
+/// Decode and validate a private catalog: schema v5 plus a required `generatedAt`, with the
+/// install fields optional and checked by the private rules.
+///
+/// The official parsers reject a private document and this parser rejects an official one.
+/// Nothing here says the document is authentic: the caller verifies its signature first.
+pub fn parse_private_catalog_v5(input: &str) -> Result<PrivateCatalogV5, CatalogError> {
+    let catalog: PrivateCatalogV5 = decode_wire(json_document(input)?, 5)?;
+    if catalog.schema_version != 5 {
+        return Err(CatalogError::SchemaVersion);
+    }
+    parse_generated_at(&catalog.generated_at)?;
+    validate_private_apps(&catalog.apps)?;
+    Ok(catalog)
+}
+
+/// Project a validated private document into a flat model for one platform.
+pub fn project_private_catalog_v5(catalog: &PrivateCatalogV5, platform: &str) -> PrivateCatalog {
+    PrivateCatalog {
+        schema_version: catalog.schema_version,
+        generated_at: catalog.generated_at.clone(),
+        apps: catalog
+            .apps
+            .iter()
+            .filter_map(|app| app.platforms.get(platform).map(|entry| app.project(entry)))
+            .collect(),
+    }
 }
 
 /// A validated v4 or v5 wire document, for readers that accept whichever version the last
