@@ -1,7 +1,7 @@
 /* First-run language selection within the shell's scrolling area. */
-.first-run { padding: var(--space-6); color: var(--color-fg-default); font: 500 var(--text-body-default)/1.6 var(--font-sans); }
+.first-run { padding: var(--space-6); color: var(--color-fg-default); font: var(--text-body-default--font-weight) var(--text-body-default)/var(--text-body-default--line-height) var(--font-sans); }
 .first-run__intro { margin-bottom: var(--space-5); }
-.first-run__legend { margin-bottom: var(--space-3); font-weight: 700; }
+.first-run__legend { margin-bottom: var(--space-3); font: var(--text-label-default--font-weight) var(--text-label-default)/var(--text-label-default--line-height) var(--font-sans); }
 .first-run__continue { margin-top: var(--space-5); }
 .first-run__foot { margin: var(--space-4) 0 0; color: var(--color-fg-secondary); font-size: var(--text-label-default); }
 @media (max-width: 400px) { .first-run { padding: var(--space-4); } }
