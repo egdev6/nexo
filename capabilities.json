@@ -1,0 +1,1100 @@
+{
+  "$schema": "https://raw.githubusercontent.com/egdev6/kede/main/schema/capabilities.v1.schema.json",
+  "app": "Nexo",
+  "capabilities": [
+    {
+      "id": "nexo-ipc",
+      "kind": "ipc_protocol",
+      "limits": {
+        "defaultHeartbeatIntervalMs": 5000,
+        "heartbeatIntervalMs": [
+          1000,
+          60000
+        ],
+        "maxActionResultMessageChars": 200,
+        "maxLineBytes": 65536,
+        "maxMenuGroupChars": 40,
+        "maxMenuItems": 20,
+        "missedHeartbeatsLimit": 3,
+        "quitTimeoutMs": 10000
+      },
+      "props": {
+        "documentation": "docs/protocol.md",
+        "framing": "ndjson",
+        "pipe": "\\\\.\\pipe\\nexo-hub-<user-sid>",
+        "transport": "windows_named_pipe",
+        "version": 1
+      },
+      "purpose": "Local protocol between the Nexo hub and apps built with tauri-plugin-nexo: one named pipe per Windows user, newline-delimited JSON messages.",
+      "status": "stable"
+    },
+    {
+      "id": "hello",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Opens a connection and offers the protocol versions the app supports.",
+      "status": "stable"
+    },
+    {
+      "id": "register",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Identifies the app (catalog id, name, version) and declares its app capabilities.",
+      "status": "stable"
+    },
+    {
+      "id": "menu",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Replaces the actions the app shows in the hub's tray menu and widget.",
+      "status": "stable"
+    },
+    {
+      "id": "action_result",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Reports whether a menu action the hub triggered succeeded.",
+      "status": "stable"
+    },
+    {
+      "id": "heartbeat",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Liveness ping from the app at the interval the hub set.",
+      "status": "stable"
+    },
+    {
+      "id": "quit_result",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Accepts or refuses a quit request, with an optional reason.",
+      "status": "stable"
+    },
+    {
+      "id": "bye",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "app_to_hub"
+      },
+      "purpose": "Announces a clean exit before the app closes the connection.",
+      "status": "stable"
+    },
+    {
+      "id": "welcome",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Accepts hello with the negotiated version, the unify state and the heartbeat interval.",
+      "status": "stable"
+    },
+    {
+      "id": "registered",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Accepts register and says whether action results are acknowledged.",
+      "status": "stable"
+    },
+    {
+      "id": "reject",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Refuses hello or register with a reason code; the app stays standalone.",
+      "status": "stable"
+    },
+    {
+      "id": "unified",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Tells the app to hide or show its own tray icon.",
+      "status": "stable"
+    },
+    {
+      "id": "show",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Asks the app to show its main window.",
+      "status": "stable"
+    },
+    {
+      "id": "action",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Triggers one of the app's menu actions.",
+      "status": "stable"
+    },
+    {
+      "id": "quit",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Asks the app to quit, by user request or before an update.",
+      "status": "stable"
+    },
+    {
+      "id": "heartbeat_ack",
+      "kind": "ipc_message",
+      "props": {
+        "direction": "hub_to_app"
+      },
+      "purpose": "Answers a heartbeat.",
+      "status": "stable"
+    },
+    {
+      "id": "show",
+      "kind": "ipc_app_capability",
+      "purpose": "The app can show its window when the hub sends show.",
+      "status": "stable"
+    },
+    {
+      "id": "quit",
+      "kind": "ipc_app_capability",
+      "purpose": "The app can be asked to quit and answers with quit_result.",
+      "status": "stable"
+    },
+    {
+      "id": "menu",
+      "kind": "ipc_app_capability",
+      "purpose": "The app publishes menu actions the hub can trigger.",
+      "status": "stable"
+    },
+    {
+      "id": "action_result",
+      "kind": "ipc_app_capability",
+      "purpose": "The app reports the outcome of each triggered action.",
+      "status": "stable"
+    },
+    {
+      "id": "catalog.v1",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/catalog.schema.json",
+        "schemaVersion": 1
+      },
+      "purpose": "Official catalog version 1, still accepted and normalized by the hub.",
+      "status": "stable"
+    },
+    {
+      "id": "catalog.v2",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/catalog.schema.json",
+        "schemaVersion": 2
+      },
+      "purpose": "Official catalog version 2, still accepted and normalized by the hub.",
+      "status": "stable"
+    },
+    {
+      "id": "catalog.v3",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/catalog.schema.json",
+        "schemaVersion": 3
+      },
+      "purpose": "Official catalog version 3, still accepted and normalized by the hub.",
+      "status": "stable"
+    },
+    {
+      "id": "catalog.v4",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/catalog.schema.json",
+        "schemaVersion": 4
+      },
+      "purpose": "Official catalog version 4: apps, releases, signed installers and updater keys.",
+      "status": "stable"
+    },
+    {
+      "id": "catalog.v5",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/catalog.schema.json",
+        "schemaVersion": 5
+      },
+      "purpose": "Official catalog version 5: version 4 plus optional app-scoped actions.",
+      "status": "stable"
+    },
+    {
+      "id": "private_catalog.v5",
+      "kind": "catalog_schema",
+      "props": {
+        "schema": "crates/nexo-catalog/private-catalog.schema.json",
+        "schemaVersion": 5
+      },
+      "purpose": "Private catalog profile of version 5, signed and served by a user-added private source.",
+      "status": "stable"
+    },
+    {
+      "id": "nexo-private-catalog.check",
+      "kind": "cli_command",
+      "purpose": "Validates a private catalog and lists its app and action ids.",
+      "status": "stable"
+    },
+    {
+      "id": "nexo-private-catalog.sign",
+      "kind": "cli_command",
+      "purpose": "Stamps generatedAt and signs a private catalog with the Tauri signer.",
+      "status": "stable"
+    },
+    {
+      "id": "nexo-private-catalog.verify",
+      "kind": "cli_command",
+      "purpose": "Checks a private catalog signature against a public key before publishing.",
+      "status": "stable"
+    },
+    {
+      "id": "activate_connected_menu_item",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Triggers a menu action of a connected app.",
+      "status": "stable"
+    },
+    {
+      "id": "answer_force_close",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Answers whether to force-close an app that blocks its update.",
+      "status": "stable"
+    },
+    {
+      "id": "app_version",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns the hub's version.",
+      "status": "stable"
+    },
+    {
+      "id": "apply_quick_actions",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Applies the quick actions widget settings.",
+      "status": "stable"
+    },
+    {
+      "id": "apply_saved_language",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Applies the saved interface language.",
+      "status": "stable"
+    },
+    {
+      "id": "backdrop_available",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Says whether the window backdrop effect is available.",
+      "status": "stable"
+    },
+    {
+      "id": "cancel_install",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Cancels a running install or update.",
+      "status": "stable"
+    },
+    {
+      "id": "close_connected_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Asks a connected app to quit.",
+      "status": "stable"
+    },
+    {
+      "id": "close_official_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Closes a running catalog app.",
+      "status": "stable"
+    },
+    {
+      "id": "flyout_motion_finished",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Signals that the flyout open or close animation finished.",
+      "status": "stable"
+    },
+    {
+      "id": "flyout_painted",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Signals that the flyout finished painting so it can be shown.",
+      "status": "stable"
+    },
+    {
+      "id": "get_flyout_motion",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns the flyout's current animation.",
+      "status": "stable"
+    },
+    {
+      "id": "get_flyout_state",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns whether the flyout is open and where.",
+      "status": "stable"
+    },
+    {
+      "id": "get_settings",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Reads the hub settings.",
+      "status": "stable"
+    },
+    {
+      "id": "hide_flyout",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Hides the flyout.",
+      "status": "stable"
+    },
+    {
+      "id": "hide_quick_actions",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "quick-actions"
+        ]
+      },
+      "purpose": "Hides the quick actions widget.",
+      "status": "stable"
+    },
+    {
+      "id": "hub_only_exit",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Quits the hub while leaving connected apps running.",
+      "status": "stable"
+    },
+    {
+      "id": "install_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Installs a catalog app from its signed installer.",
+      "status": "stable"
+    },
+    {
+      "id": "installed_apps",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Detects which catalog apps are installed and their versions.",
+      "status": "stable"
+    },
+    {
+      "id": "launch_quick_actions_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "quick-actions"
+        ]
+      },
+      "purpose": "Launches an app from the quick actions widget.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_cancel_selection",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Cancels a pending local app file selection.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_create",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Adds a local app.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_icon",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns a local app's icon.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_open",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Launches a local app.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_pick_executable",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Opens a file picker for a local app's executable.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_pick_icon",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Sets a local app's icon from the picked file.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_pick_icon_file",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Opens a file picker for a local app's icon.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_remove",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Removes a local app.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_repair",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Points a local app with a missing executable at a new one.",
+      "status": "stable"
+    },
+    {
+      "id": "local_app_update",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Edits a local app.",
+      "status": "stable"
+    },
+    {
+      "id": "local_apps_list",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Lists the local apps the user added.",
+      "status": "stable"
+    },
+    {
+      "id": "open_external",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Opens an allowed external link in the default browser.",
+      "status": "stable"
+    },
+    {
+      "id": "open_official_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Launches an installed catalog app.",
+      "status": "stable"
+    },
+    {
+      "id": "open_quick_actions_settings",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "quick-actions"
+        ]
+      },
+      "purpose": "Opens the quick actions settings from the widget.",
+      "status": "stable"
+    },
+    {
+      "id": "platform_key",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns the platform key used to pick installers from the catalog.",
+      "status": "stable"
+    },
+    {
+      "id": "private_app_image",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Returns a validated picture of a private catalog app.",
+      "status": "stable"
+    },
+    {
+      "id": "private_catalog_apps",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Lists the apps of all private sources.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_check",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Fetches and verifies a private source without storing it.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_confirm",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Stores a checked private source or its new key.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_list",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Lists the private sources.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_pick_file",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Opens a file picker for a private source's public key.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_refresh",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Fetches a private source's catalog again.",
+      "status": "stable"
+    },
+    {
+      "id": "private_source_remove",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Removes a private source.",
+      "status": "stable"
+    },
+    {
+      "id": "quick_actions_apps",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Lists the apps and actions shown in the quick actions widget.",
+      "status": "stable"
+    },
+    {
+      "id": "quit_after_settings",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Quits the hub when settings cannot be recovered.",
+      "status": "stable"
+    },
+    {
+      "id": "read_catalog_v4_cache",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Reads the cached official catalog.",
+      "status": "stable"
+    },
+    {
+      "id": "recover_settings",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Resets unreadable settings to their defaults.",
+      "status": "stable"
+    },
+    {
+      "id": "registry_snapshot",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Lists the apps connected over IPC and their menus.",
+      "status": "stable"
+    },
+    {
+      "id": "request_close_quick_actions",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "quick-actions"
+        ]
+      },
+      "purpose": "Asks to close the quick actions widget.",
+      "status": "stable"
+    },
+    {
+      "id": "run_quick_action",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "quick-actions"
+        ]
+      },
+      "purpose": "Runs an app action from the quick actions widget.",
+      "status": "stable"
+    },
+    {
+      "id": "save_settings",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Saves the hub settings.",
+      "status": "stable"
+    },
+    {
+      "id": "self_update_check",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Checks whether a newer hub release is available.",
+      "status": "stable"
+    },
+    {
+      "id": "self_update_install",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Downloads and installs the newer hub release.",
+      "status": "stable"
+    },
+    {
+      "id": "set_surface_clip",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Sets the clickable region of a hub surface.",
+      "status": "stable"
+    },
+    {
+      "id": "show_connected_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main",
+          "quick-actions"
+        ]
+      },
+      "purpose": "Shows the window of a connected app.",
+      "status": "stable"
+    },
+    {
+      "id": "update_app",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Updates an installed catalog app.",
+      "status": "stable"
+    },
+    {
+      "id": "write_catalog_cache",
+      "kind": "tauri_command",
+      "props": {
+        "platforms": [
+          "windows",
+          "other"
+        ],
+        "windows": [
+          "main"
+        ]
+      },
+      "purpose": "Caches the official catalog.",
+      "status": "stable"
+    }
+  ],
+  "commit": "53c6c7752b9186f69a4d1062ab01c49864f3be8e",
+  "format": "nexo.capabilities/v1",
+  "version": "0.4.1"
+}

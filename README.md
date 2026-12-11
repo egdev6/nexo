@@ -123,6 +123,7 @@ Start with an issue, then work on a branch and open a pull request. Run the loca
 - [Official catalog repository](https://github.com/egdev6/nexo-catalog)
 - [Design-system decision (ADR 0001)](./docs/decisions/0001-adopt-egdev-design-system.md)
 - [Catalog format and loading](./docs/catalog.md)
+- [Capability contract](./docs/capabilities.md)
 - [IPC protocol](https://github.com/egdev6/tauri-plugin-nexo/blob/v0.1.1/docs/protocol.md)
 - [Startup troubleshooting](./docs/troubleshooting.md)
 - [Tauri plugin guide](https://github.com/egdev6/tauri-plugin-nexo/blob/v0.1.1/crates/tauri-plugin-nexo/README.md)

@@ -8,7 +8,7 @@
     "defaultBranch": "main"
   },
   "files": {
-    "includes": ["src/**", "scripts/**", "vite.config.ts", "vitest.canvas.config.ts"]
+    "includes": ["src/**", "scripts/**", "!scripts/vendor/**", "vite.config.ts", "vitest.canvas.config.ts"]
   },
   "formatter": {
     "enabled": true,

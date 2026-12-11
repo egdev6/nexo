@@ -121,6 +121,7 @@ Empezad con una issue, trabajad en una rama y abrid una pull request. Ejecutad l
 - [Repositorio del catálogo oficial](https://github.com/egdev6/nexo-catalog)
 - [Decisión del design system (ADR 0001)](./docs/decisions/0001-adopt-egdev-design-system.md)
 - [Formato y carga del catálogo](./docs/catalog.md)
+- [Contrato de capacidades](./docs/capabilities.md)
 - [Protocolo IPC](https://github.com/egdev6/tauri-plugin-nexo/blob/v0.1.1/docs/protocol.md)
 - [Resolución de problemas de arranque](./docs/troubleshooting.md)
 - [Guía del plugin Tauri](https://github.com/egdev6/tauri-plugin-nexo/blob/v0.1.1/crates/tauri-plugin-nexo/README.md)
