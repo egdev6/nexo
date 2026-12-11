@@ -1,5 +1,7 @@
 #[cfg(any(windows, test))]
 mod apps;
+#[cfg(test)]
+mod capabilities_contract_tests;
 mod catalog_cache;
 mod config;
 mod i18n;
