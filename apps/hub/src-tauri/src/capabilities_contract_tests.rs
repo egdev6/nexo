@@ -384,7 +384,7 @@ fn capture_scenarios(version: &str) -> Vec<Value> {
         .expect("capture manifest has screens")
         .iter()
         .collect();
-    screens.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    screens.sort_unstable_by_key(|(id, _)| *id);
     screens
         .into_iter()
         .map(|(id, screen)| {
