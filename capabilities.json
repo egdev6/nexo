@@ -1092,6 +1092,71 @@
       },
       "purpose": "Caches the official catalog.",
       "status": "stable"
+    },
+    {
+      "id": "ajustes.widget-apps",
+      "kind": "scenario",
+      "limits": {
+        "mode": "web",
+        "viewport": {
+          "height": 2600,
+          "width": 520
+        }
+      },
+      "purpose": "Mostrar cómo se añaden apps al widget y cómo se ocultan acciones concretas; incluye una app conectada, una cerrada con menú recordado y una sin abrir.",
+      "status": "stable"
+    },
+    {
+      "id": "ajustes.widget-atajo-y-modo",
+      "kind": "scenario",
+      "limits": {
+        "mode": "web",
+        "viewport": {
+          "height": 2600,
+          "width": 520
+        }
+      },
+      "purpose": "Mostrar cómo se graba el atajo que abre el widget y cómo se elige entre abrirlo con una pulsación o mantenerlo y soltar para ejecutar la acción apuntada.",
+      "status": "stable"
+    },
+    {
+      "id": "ajustes.widget-tamano",
+      "kind": "scenario",
+      "limits": {
+        "mode": "web",
+        "viewport": {
+          "height": 2600,
+          "width": 520
+        }
+      },
+      "purpose": "Mostrar cómo se cambia el tamaño del widget y la vista previa que lo acompaña.",
+      "status": "stable"
+    },
+    {
+      "id": "widget.anillo-y-acciones",
+      "kind": "scenario",
+      "limits": {
+        "mode": "web",
+        "viewport": {
+          "height": 520,
+          "width": 760
+        }
+      },
+      "purpose": "Mostrar cómo se ve el widget al abrirlo: elegir una app en el anillo, apuntar a una acción y ver cómo cambia el panel según la app esté conectada, cerrada o sin menú conocido.",
+      "status": "stable"
+    },
+    {
+      "id": "widget.vacio",
+      "kind": "scenario",
+      "limits": {
+        "mode": "web",
+        "viewport": {
+          "height": 520,
+          "width": 760
+        }
+      },
+      "purpose": "Mostrar el estado inicial del widget (de serie no hay ninguna app activada) y su atajo a los Ajustes.",
+      "status": "stable"
     }
   ],
   "commit": "53c6c7752b9186f69a4d1062ab01c49864f3be8e",

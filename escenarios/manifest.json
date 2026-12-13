@@ -1,0 +1,120 @@
+{
+  "app": "nexo",
+  "nombre": "Nexo",
+  "version": "0.4.1",
+  "instalar": [
+    "npm",
+    "ci",
+    "--prefix",
+    "apps/hub",
+    "--ignore-scripts",
+    "--prefer-offline",
+    "--no-audit",
+    "--no-fund"
+  ],
+  "construir": [
+    "npm",
+    "--prefix",
+    "apps/hub",
+    "run",
+    "build"
+  ],
+  "escenarios": "scenarios.mjs",
+  "arrancar": "arrancar",
+  "secciones": [
+    "atajo",
+    "apps",
+    "apps-cerradas",
+    "tamano",
+    "widget",
+    "vacio"
+  ],
+  "condiciones": [
+    "Se instala y construye apps/hub en una copia de trabajo desechable del código de Nexo. Se usa el lockfile, sin scripts de instalación y con preferencia por la caché de npm.",
+    "Se sirve el bundle real de la app (apps/hub/dist) en 127.0.0.1 y se ejecuta en Chromium. Solo se simula el puente de Tauri (comandos y eventos) con datos de muestra: Notas demo, Tareas demo, Reloj demo y Diario demo. Los ajustes se conservan en memoria, no en disco.",
+    "La app dibuja las pantallas y guarda los cambios mediante sus comandos habituales: save_settings, apply_quick_actions y quick_actions_apps.",
+    "Las capturas no usan credenciales, cuentas, rutas ni apps reales. El contexto del navegador bloquea las peticiones fuera del servidor local, incluida la descarga del catálogo oficial.",
+    "Ajustes se captura con un viewport de 520 × 2600 px y se recorta bajo la barra de título. El widget usa su viewport de 760 × 520 px, recortado al anillo y al panel sobre el fondo opaco de reserva.",
+    "Los primeros planos conservan los encuadres de los controles y del anillo. Los marcos de recorte son invisibles, no reciben el puntero y se comprueban antes de publicar cada toma."
+  ],
+  "no_cubierto": [
+    "Atajo global de Windows: el grabador captura y guarda la combinación, pero no se registra ningún atajo en el sistema ni se prueba que abra el widget (el arnés lo abre con el evento que enviaría Nexo).",
+    "Colocación junto al cursor: el widget se muestra siempre en su ventana de 760 × 520 px, sin posición respecto al cursor ni ajuste al área de trabajo del monitor.",
+    "Desenfoque nativo (Mica y acrílico de Windows): el centro y el panel del widget usan el fondo opaco de reserva de la app y no se ve el escritorio a través.",
+    "Apps reales conectadas: las apps son datos de muestra («Notas demo», «Tareas demo», «Reloj demo», «Diario demo»); no hay protocolo de Nexo, ni registro de apps, ni iconos reales (el anillo muestra la inicial de cada app).",
+    "Cualquier resultado de acción: no se ejecuta ninguna acción del widget ni aparecen «Ejecutando…», «Acción completada.» o los errores de acción.",
+    "El resto de Nexo (Mis apps, Catálogo, Novedades, Apps locales, instalación y actualizaciones, primer uso): no capturado; sin red, el catálogo oficial no llega.",
+    "Chromium, no WebView2; sin decoraciones de ventana de Tauri ni bandeja del sistema."
+  ],
+  "pantallas": {
+    "ajustes.widget-atajo-y-modo": {
+      "descripcion": "Ajustes › Widget · «Atajo y modo»: grabador del atajo (botón de grabar, «Pulsa la combinación…», teclas grabadas y «Quitar») y selector de modo «Pulsar para abrir» / «Mantener y soltar» con la pista de cada modo.",
+      "uso": "Mostrar cómo se graba el atajo que abre el widget y cómo se elige entre abrirlo con una pulsación o mantenerlo y soltar para ejecutar la acción apuntada.",
+      "condiciones": [
+        "Ajustes de serie: sin atajo grabado y modo «Pulsar para abrir».",
+        "El atajo se graba pulsando Ctrl + Alt + Espacio en el grabador real de la app; la app lo guarda y pide registrarlo (el arnés solo lo acepta).",
+        "Ventana de 520 px de ancho, recortada desde las pestañas de Ajustes hasta el final de la tarjeta."
+      ],
+      "no_cubierto": [
+        "Atajo global de Windows: no se registra ni se comprueba que abra el widget.",
+        "Atajo ocupado por otra aplicación o no válido: no se muestran sus avisos.",
+        "Otras combinaciones de teclas."
+      ]
+    },
+    "ajustes.widget-apps": {
+      "descripcion": "Ajustes › Widget · «Apps del widget»: lista de apps con un interruptor por app y, al activarla, el menú de sus acciones con un interruptor por acción, y el contador «N de 4 activadas».",
+      "uso": "Mostrar cómo se añaden apps al widget y cómo se ocultan acciones concretas; incluye una app conectada, una cerrada con menú recordado y una sin abrir.",
+      "condiciones": [
+        "Cuatro apps de muestra: Notas demo (conectada), Tareas demo (app local cerrada, menú recordado hace 2 días), Reloj demo (cerrada) y Diario demo (sin abrir, acciones desconocidas).",
+        "De serie ninguna app está activada y las acciones llegan activadas.",
+        "La propia app guarda las apps activadas y las acciones desactivadas con su comando de guardado.",
+        "Dos recorridos: con Notas demo, y con Tareas demo y Diario demo."
+      ],
+      "no_cubierto": [
+        "Apps reales: la lista es de muestra, no se detecta nada del sistema ni del catálogo.",
+        "Estado «No responde» de una app conectada.",
+        "Reloj demo queda siempre apagada: su estado «Catálogo · Cerrada» solo se ve en la lista."
+      ]
+    },
+    "ajustes.widget-tamano": {
+      "descripcion": "Ajustes › Widget · «Tamaño del widget»: control deslizante de 75 a 150 % con su lectura en %, los extremos «75 %» y «150 %» y una vista previa del anillo que cambia de tamaño. El elemento `control` es el control junto a su vista previa.",
+      "uso": "Mostrar cómo se cambia el tamaño del widget y la vista previa que lo acompaña.",
+      "condiciones": [
+        "Tamaño de serie del 100 %; el control se arrastra con el puntero hasta el máximo (150 %) y hasta el mínimo (75 %).",
+        "La propia app guarda el valor con su comando de guardado."
+      ],
+      "no_cubierto": [
+        "El widget real a cada tamaño: la vista previa de Ajustes es solo un dibujo del anillo.",
+        "Valores intermedios y manejo con el teclado."
+      ]
+    },
+    "widget.anillo-y-acciones": {
+      "descripcion": "Widget de acciones rápidas de Nexo: anillo con las apps activadas (inicial, punto de estado y arco de selección), logo y engranaje en el centro, y panel con el nombre y el estado de la app elegida, sus acciones agrupadas con icono y tecla del 1 al 9, y el botón para abrirla. El elemento `anillo` es el círculo entero con sus teselas, con su recorte vertical.",
+      "uso": "Mostrar cómo se ve el widget al abrirlo: elegir una app en el anillo, apuntar a una acción y ver cómo cambia el panel según la app esté conectada, cerrada o sin menú conocido.",
+      "condiciones": [
+        "Cuatro apps de muestra activadas en este orden: Notas demo (conectada, menú en vivo con los grupos «Crear» y «Cuaderno»), Tareas demo (cerrada, acciones recordadas), Reloj demo y Diario demo (sin acciones conocidas).",
+        "Ventana real del widget (760 × 520 px) recortada al anillo y al panel; el arnés emite el evento con el que Nexo abre el widget con los ajustes guardados.",
+        "Todas las capturas llevan el elemento `anillo`: el círculo con su pista, sus cuatro teselas y el núcleo (≈ 267 × 267 px CSS, más 8 px de margen) y su recorte vertical, para enseñar el anillo entero.",
+        "Fondo oscuro liso en lugar del escritorio."
+      ],
+      "no_cubierto": [
+        "Atajo global de Windows y colocación junto al cursor: el widget siempre se muestra en el mismo sitio.",
+        "Desenfoque nativo del centro y del panel (se ve el fondo opaco de reserva).",
+        "Cualquier resultado de acción: no se ejecuta ninguna acción ni aparecen «Ejecutando…», «Acción completada.» o errores.",
+        "Abrir una app cerrada («Abriendo…», «No se pudo conectar con …»): no se pulsa el botón de abrir."
+      ]
+    },
+    "widget.vacio": {
+      "descripcion": "Widget de acciones rápidas sin ninguna app activada: «Widget vacío», «Añade apps para acceder a sus acciones desde el anillo.» y el botón «Configurar el widget».",
+      "uso": "Mostrar el estado inicial del widget (de serie no hay ninguna app activada) y su atajo a los Ajustes.",
+      "condiciones": [
+        "Ajustes de serie: ninguna app activada.",
+        "Misma ventana y mismo recorte que «widget.anillo-y-acciones»; el elemento `anillo` es aquí el anillo sin teselas (≈ 229 × 229 px CSS, más 8 px de margen)."
+      ],
+      "no_cubierto": [
+        "Lo que hace el botón «Configurar el widget» (abrir Ajustes › Widget): no se pulsa.",
+        "Atajo global de Windows, colocación junto al cursor y desenfoque nativo."
+      ]
+    }
+  }
+}
