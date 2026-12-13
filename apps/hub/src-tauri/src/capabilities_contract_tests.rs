@@ -1,11 +1,10 @@
 //! Generates and checks the published capability contract (`capabilities.json` at the repository
 //! root, format `nexo.capabilities/v1` of the common EGDEV schema in egdev6/kede).
 //!
-//! Every capability id comes from code: IPC message types from `nexo_protocol::Message`, catalog
-//! versions from the catalog JSON Schemas, hub actions from the `generate_handler!` lists in
-//! `lib.rs` and the private catalog tool commands from its usage text. Only the `purpose` texts are
-//! written by hand, in [`PURPOSES`]; a capability without a purpose, or a purpose without a
-//! capability, fails the test.
+//! IPC message types come from `nexo_protocol::Message`, catalog versions from the catalog JSON
+//! Schemas, hub actions from `generate_handler!` in `lib.rs`, private catalog tool commands from
+//! its usage text, and capture screens from `escenarios/manifest.json`. Screen purposes come from
+//! the manifest; for code-derived capabilities, [`PURPOSES`] must match the generated ids exactly.
 //!
 //! Regenerate the file with `NEXO_WRITE_CAPABILITIES=1 cargo test -p nexo-hub capabilities_contract`.
 //! `commit` is provenance (the HEAD the file was generated from), so the check ignores its value
@@ -363,6 +362,49 @@ fn derived() -> Vec<(&'static str, String, Value)> {
     out
 }
 
+fn capability_entry(kind: &str, id: &str, purpose: &str, extra: Value) -> Value {
+    let mut entry = json!({ "id": id, "kind": kind, "purpose": purpose, "status": "stable" });
+    if let Value::Object(fields) = extra {
+        entry.as_object_mut().unwrap().extend(fields);
+    }
+    entry
+}
+
+fn capture_scenarios(version: &str) -> Vec<Value> {
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../../../escenarios/manifest.json"))
+            .expect("capture manifest is JSON");
+    assert_eq!(
+        manifest["version"].as_str(),
+        Some(version),
+        "capture manifest version must match the hub version"
+    );
+    let mut screens: Vec<_> = manifest["pantallas"]
+        .as_object()
+        .expect("capture manifest has screens")
+        .iter()
+        .collect();
+    screens.sort_unstable_by_key(|(id, _)| *id);
+    screens
+        .into_iter()
+        .map(|(id, screen)| {
+            let purpose = screen["uso"].as_str().expect("capture screen has a purpose");
+            // Fixed browser viewports used in escenarios/scenarios.mjs (not the cropped size).
+            let (width, height) = match id.split_once('.') {
+                Some(("ajustes", _)) => (520, 2600),
+                Some(("widget", _)) => (760, 520),
+                _ => panic!("unknown capture viewport for {id}"),
+            };
+            capability_entry(
+                "scenario",
+                id,
+                purpose,
+                json!({ "limits": { "mode": "web", "viewport": { "width": width, "height": height } } }),
+            )
+        })
+        .collect()
+}
+
 /// The full contract, with `commit` supplied by the caller.
 fn generate(commit: &str) -> Value {
     let derived = derived();
@@ -381,6 +423,7 @@ fn generate(commit: &str) -> Value {
         purpose_keys.len(),
         "duplicate PURPOSES entry"
     );
+    let version = hub_version();
     let capabilities: Vec<Value> = derived
         .into_iter()
         .map(|(kind, id, extra)| {
@@ -389,19 +432,15 @@ fn generate(commit: &str) -> Value {
                 .find(|(k, i, _)| *k == kind && *i == id)
                 .map(|(_, _, p)| *p)
                 .unwrap();
-            let mut entry =
-                json!({ "id": id, "kind": kind, "purpose": purpose, "status": "stable" });
-            if let Value::Object(fields) = extra {
-                entry.as_object_mut().unwrap().extend(fields);
-            }
-            entry
+            capability_entry(kind, &id, purpose, extra)
         })
+        .chain(capture_scenarios(&version))
         .collect();
     json!({
         "$schema": "https://raw.githubusercontent.com/egdev6/kede/main/schema/capabilities.v1.schema.json",
         "format": "nexo.capabilities/v1",
         "app": "Nexo",
-        "version": hub_version(),
+        "version": version,
         "commit": commit,
         "capabilities": capabilities,
     })
