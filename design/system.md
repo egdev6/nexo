@@ -1,4 +1,4 @@
-<!-- Generated from EGDEV design system 6f389f6; regenerate: `node apps/hub/scripts/sync-design-system-md.mjs` (from repository root). -->
+<!-- Generated from EGDEV design system 8136fd6; regenerate: `node apps/hub/scripts/sync-design-system-md.mjs` (from repository root). -->
 
 ## Composition guide
 
@@ -20,8 +20,8 @@ See Typography roles for source-derived font families and sizes; display heading
 Schema: 1.0.0 (schemaVersion)
 | Package | Version | Source |
 | --- | --- | --- |
-| @egdev/tokens | 0.16.0 | packages[] · packages/tokens/package.json |
-| @egdev/ui | 0.31.0 | packages[] · packages/ui/package.json |
+| @egdev/tokens | 0.16.1 | packages[] · packages/tokens/package.json |
+| @egdev/ui | 0.31.2 | packages[] · packages/ui/package.json |
 Re-run: `pnpm exec egdev-system-md --write`
 
 ## Typography roles
@@ -370,6 +370,7 @@ Keep level 1 as the solid card fallback; use the alpha fill only on approved con
 | `--color-surface-1` | `#200C12` | `var(--color-primitive-graphite-900)` | tokenScopes[] · packages/tokens/src/theme.css |
 | `--color-surface-2` | `#2C1119` | `var(--color-primitive-graphite-850)` | tokenScopes[] · packages/tokens/src/theme.css |
 | `--color-surface-3` | `#381822` | `var(--color-primitive-graphite-750)` | tokenScopes[] · packages/tokens/src/theme.css |
+| `--color-surface-overlay` | `color-mix(in srgb, var(--color-bg-canvas) 93%, transparent)` | `var(--color-surface-2)` | tokenScopes[] · packages/tokens/src/theme.css |
 | `--color-surface-pulso-card` | `color-mix(in srgb, var(--color-surface-1) 92%, transparent)` | No default | tokenScopes[] · packages/tokens/src/theme.css |
 | `--color-surface-pulso-dock` | `rgba(10, 10, 10, .86)` | No default | tokenScopes[] · packages/tokens/src/theme.css |
 | `--color-surface-pulso-dock-list` | `rgba(10, 10, 10, .92)` | No default | tokenScopes[] · packages/tokens/src/theme.css |
@@ -650,9 +651,11 @@ catalog[] · docs/catalog.json · @egdev/ui · organism · — (Move menu, no dr
     - calendarGridMetaVariants base: text-label-default → --text-label-default
     - calendarGridTodayVariants base: font-display → --font-display
     - calendarGridTodayVariants base: text-meta → --text-meta
+    - calendarGridTodayVariants base: [:root:not([data-eg-register=pulso])_&]:text-[color:var(--color-primitive-red-250,var(--color-fg-brand-raised))] → --color-primitive-red-250, --color-fg-brand-raised
     - calendarGridVariants base: font-sans → --font-sans
     - calendarGridWeekdayVariants base: font-display → --font-display
     - calendarGridWeekdayVariants base: text-meta → --text-meta
+    - calendarGridWeekdayVariants today=true: [:root:not([data-eg-register=pulso])_&]:text-[color:var(--color-primitive-red-250,var(--color-fg-brand-raised))] → --color-primitive-red-250, --color-fg-brand-raised
   - items: CalendarGridDay[]; Ordered days, 1-7, rendered as equal columns or stacked lanes. (components[] · packages/ui/src/organisms/calendar-grid/types.ts)
   - label: string; Accessible name of the planning region, such as Week of October 5. (components[] · packages/ui/src/organisms/calendar-grid/types.ts)
   - level: enum (2, 3, 4, 5, 6); Rank of the day headings. (components[] · packages/ui/src/organisms/calendar-grid/types.ts)
@@ -2100,6 +2103,7 @@ catalog[] · docs/catalog.json · @egdev/ui · molecule · ScrollArea
     - timelineCategoryVariants base: font-display → --font-display
     - timelineCategoryVariants base: text-label-eyebrow → --text-label-eyebrow
     - timelineCategoryVariants base: [&_.eg-icon]:text-inherit → unresolved
+    - timelineCategoryVariants base: [:root:not([data-eg-register=pulso])_li[data-state=highlighted]>&]:data-[tone=brand]:text-[color:var(--color-primitive-red-250,var(--color-fg-brand-raised))] → --color-primitive-red-250, --color-fg-brand-raised
     - timelineEmptyVariants base: p-2 → --spacing-2
     - timelineEmptyVariants base: font-sans → --font-sans
     - timelineEmptyVariants base: text-body-default → --text-body-default
@@ -2115,6 +2119,7 @@ catalog[] · docs/catalog.json · @egdev/ui · molecule · ScrollArea
     - timelineListVariants base: p-0 → --spacing-0
     - timelineMessageVariants command=true: font-mono → --font-mono
     - timelineMessageVariants command=true: text-code → --text-code
+    - timelineMessageVariants command=true: [:root:not([data-eg-register=pulso])_&]:text-[color:var(--color-primitive-red-250,var(--color-fg-brand-raised))] → --color-primitive-red-250, --color-fg-brand-raised
     - timelinePlatformVariants base: rounded-sm → --radius-sm
     - timelineScrollbarVariants base: p-0.5 → --spacing
     - timelineThumbVariants base: rounded-full → --radius-full
@@ -4354,7 +4359,7 @@ Not exported:
 - surface-elevation: elevation; approved; Surface; The elevation treatment of a material surface. (propNaming[] · skills/_shared/prop-naming.json)
 - surface-material-tone: tone; approved; AlertDialogContent, Badge, Countdown, FieldMessage, Heading, Indicator, MenuEntry, ModuleCard, NavList, Notice, Panel, PreviewFrame, Prose, PullQuote, SectionHeader, Surface, Tabs, TerminalCardRow, Text, Timeline, Toast; A component's color role; supported colors are component-specific. (propNaming[] · skills/_shared/prop-naming.json)
 - tab-list-full-width: fullWidth; approved; Tabs; Whether a segmented tab list fills available width and distributes triggers equally. (propNaming[] · skills/_shared/prop-naming.json)
-- table-cell-vertical-alignment: verticalAlign; proposed; Table; Vertical position of content within native table body cells. (propNaming[] · skills/_shared/prop-naming.json)
+- table-cell-vertical-alignment: verticalAlign; approved; Table; Vertical position of content within native table body cells. (propNaming[] · skills/_shared/prop-naming.json)
 - table-columns: columns; approved; Table; Ordered column definitions of a data table, each with a stable id, header text and an accessor that renders the cell for a consumer-defined row; the column shape is component-specific. (propNaming[] · skills/_shared/prop-naming.json)
 - table-rows: rows; approved; Table; Consumer-defined row records of a data table, each identified by a stable unique id; the component reads only the id and the column accessors, never the product schema. (propNaming[] · skills/_shared/prop-naming.json)
 - table-sort: sort; approved; Table; Controlled sort state of a collection: the sorted column id and direction, or null for the supplied order. (propNaming[] · skills/_shared/prop-naming.json)
