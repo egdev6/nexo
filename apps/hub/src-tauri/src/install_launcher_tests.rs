@@ -203,7 +203,8 @@ async fn dropping_the_tracking_handle_never_releases_the_file_while_process_runs
     state.exit(Some(0));
     // Cleanup runs on the monitor thread even if the async tracker was dropped.
     for _ in 0..100 {
-        if !path.exists() {
+        // The directory goes after the file, so wait for the whole workspace.
+        if scratch.workspaces().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;

@@ -74,14 +74,17 @@ impl Scratch {
     pub(super) fn workspaces(&self) -> Vec<PathBuf> {
         fs::read_dir(&self.0)
             .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                path.file_name()
-                    .unwrap()
+            .map(Result::unwrap)
+            // The type comes from the listing: opening a directory whose deletion
+            // is still pending fails with "Access is denied" on Windows.
+            .filter(|entry| {
+                entry
+                    .file_name()
                     .to_string_lossy()
                     .starts_with("nexo-install-")
-                    && fs::symlink_metadata(path).unwrap().file_type().is_dir()
+                    && entry.file_type().unwrap().is_dir()
             })
+            .map(|entry| entry.path())
             .collect()
     }
 }
